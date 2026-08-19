@@ -11,6 +11,23 @@ import ifixit_mcp.server as server_module
 from conftest import make_mock_client, json_response
 
 
+async def _call_tool(name, arguments, mcp=None):
+    """Call a tool and normalize the return to (contents, meta).
+
+    fastmcp 3.x (mcp 2.0 split) returns a ToolResult object from
+    call_tool(); the pre-3.x API returned a (contents, meta) tuple where
+    meta["result"] held the tool's structured return value. Rebuild that
+    shape from ToolResult so test assertions stay version-agnostic.
+    """
+    mcp = mcp or server_module.mcp
+    result = await mcp.call_tool(name, arguments)
+    if isinstance(result, tuple):
+        return result
+    sc = result.structured_content or {}
+    raw = sc.get("result", sc)
+    return result.content, {"result": raw}
+
+
 # ---------------------------------------------------------------------------
 # search_guides
 # ---------------------------------------------------------------------------
@@ -639,7 +656,7 @@ async def test_real_server_call_tool_with_mock_transport_client(monkeypatch):
     real_client = make_mock_client(handler)
     monkeypatch.setattr(server_module, "_client", real_client)
 
-    contents, meta = await server_module.mcp.call_tool(
+    contents, meta = await _call_tool(
         "browse_categories", {"path": "Mac"}
     )
     assert meta == {"result": ["MacBook"]}
@@ -654,7 +671,7 @@ async def test_real_server_call_tool_raises_clean_error(monkeypatch):
     On the wire this becomes isError: true with that message as content
     (verified in QA Round 6: mcp 1.26's lowlevel handler converts a
     raised exception into an error CallToolResult)."""
-    from mcp.server.fastmcp.exceptions import ToolError
+    from fastmcp.exceptions import ToolError
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={"message": "not found"})
@@ -707,7 +724,7 @@ class TestIdParamBoolCoercion:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool("get_guide", {"guideid": 1})
+        contents, meta = await _call_tool("get_guide", {"guideid": 1})
         assert meta["result"]["guideid"] == 1220
         assert seen["url"].endswith("/guides/1")
 
@@ -728,7 +745,7 @@ class TestIdParamBoolCoercion:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "get_guide", {"guideid": "1220"}
         )
         assert meta["result"]["guideid"] == 1220
@@ -814,7 +831,7 @@ class TestStrTypedNonIdParams:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "get_guide", {"guideid": 1220, "detail": "full", "max_steps": "2"}
         )
         assert [s["stepid"] for s in meta["result"]["steps"]] == [1, 2]
@@ -855,7 +872,7 @@ class TestStrTypedNonIdParams:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "get_user", {"user_id": 1, "include_guides": True, "limit": "5"}
         )
         assert len(meta["result"]["guides"]) == 5
@@ -921,7 +938,7 @@ class TestStrTypedNonIdParams:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "search_guides", {"query": 123}
         )
         assert meta["result"]["query"] == "123"
@@ -991,7 +1008,7 @@ class TestQA7IncludeGuides:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "get_user", {"user_id": 1, "include_guides": "true"}
         )
         assert meta["result"]["guides"] == [
@@ -1009,7 +1026,7 @@ class TestQA7IncludeGuides:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "get_user", {"user_id": 1, "include_guides": True}
         )
         assert meta["result"]["guides"] == [
@@ -1025,7 +1042,7 @@ class TestQA7IncludeGuides:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "get_user", {"user_id": 1, "include_guides": 0}
         )
         assert meta["result"]["username"] == "kimbo"
@@ -1075,7 +1092,7 @@ class TestQA7JsonNull:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "get_guide", {"guideid": 1220, "lang": None}
         )
         assert meta["result"]["guideid"] == 1220
@@ -1091,7 +1108,7 @@ class TestQA7JsonNull:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "search_guides", {"query": "battery", "device": None}
         )
         assert meta["result"]["query"] == "battery"
@@ -1107,7 +1124,7 @@ class TestQA7JsonNull:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "browse_categories", {"path": None}
         )
         assert meta["result"] == ["Mac", "Phone"]
@@ -1131,7 +1148,7 @@ class TestQA7JsonNull:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "get_guide", {"guideid": 1220, "detail": "full", "max_steps": None}
         )
         assert len(meta["result"]["steps"]) == 3
@@ -1195,7 +1212,7 @@ class TestQA7PreParseJsonEscape:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "get_guide", {"guideid": 1220, "lang": ""}
         )
         assert meta["result"]["guideid"] == 1220
@@ -1211,7 +1228,7 @@ class TestQA7PreParseJsonEscape:
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
 
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "browse_categories", {"path": ""}
         )
         assert meta["result"] == ["Mac", "Phone"]
@@ -1469,7 +1486,7 @@ class TestQA10OptionalWithDefaultParams:
         # limit is only consumed when include_guides is true; a null limit
         # with include_guides false must not error (it never reaches the
         # client), and no guides fetch may happen.
-        contents, meta = await server_module.mcp.call_tool(
+        contents, meta = await _call_tool(
             "get_user", {"user_id": 1, "include_guides": False, "limit": None}
         )
         assert meta["result"]["username"] == "kimbo"

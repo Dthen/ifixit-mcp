@@ -14,7 +14,7 @@ QA Round 9 (R9-1): the console-script entry used to point at
 ``ifixit_mcp.server:main``. server.py installs its startup signal
 handlers at module top guarded on ``__name__ == "__main__"`` — which is
 FALSE during console-script bootstrap (``from ifixit_mcp.server import
-main``) — so a SIGTERM/SIGINT in the ~1.2s ``mcp.server.fastmcp`` import
+main``) — so a SIGTERM/SIGINT in the ~1.2s ``fastmcp`` import
 window died with the default disposition (exit -15).
 
 This module is deliberately STDLIB-ONLY (signal, os, sys) so the

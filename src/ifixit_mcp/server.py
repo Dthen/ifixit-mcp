@@ -6,10 +6,9 @@ maintenance schedules, media CDN URLs, and contributor profiles.
 
 IMPORT SIDE EFFECT (QA Round 13, R13-3): importing this module (even
 just ``import ifixit_mcp.server``) pins the PROCESS-WIDE ROOT logger to
-ERROR and configures logging (``FastMCP(log_level="ERROR")`` runs
-``configure_logging()``/``basicConfig`` at module top) — an embedding
-host silently loses root-level INFO/WARNING log records. Embedding hosts
-should import this module only to run the server (call ``server.main()``).
+ERROR — an embedding host silently loses root-level INFO/WARNING log
+records. Embedding hosts should import this module only to run the
+server (call ``server.main()``).
 
 Attribution: Data from iFixit (CC BY-NC-SA). Non-commercial use only.
 """
@@ -111,7 +110,7 @@ async def _close_then_exit(client: IfixitClient) -> None:
 
 
 # QA Round 8 (R8-1): install the signal handlers at MODULE TOP, before the
-# heavy mcp/httpx imports below — importing mcp.server.fastmcp takes ~1.2s,
+# heavy fastmcp/httpx imports below — importing fastmcp takes ~1.2s,
 # and a SIGTERM/SIGINT in that window used to die with the default
 # disposition (exit -15) because the handlers were only installed inside
 # main(). By the time this runs, everything the handler needs (_close_client,
@@ -122,7 +121,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, _signal_exit)
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from fastmcp import FastMCP
 from pydantic import BeforeValidator
 
 from ifixit_mcp import __version__
@@ -154,6 +153,9 @@ for _logger_name in (
 # fails validation dumps an ~8KB pydantic error on stderr per session.
 # Pin the root logger to ERROR so those dumps never reach stderr
 # (ERROR-level records, e.g. from the mcp session, still surface).
+# This direct setLevel is the one working mechanism — fastmcp 3.x has no
+# log_level constructor kwarg and no FASTMCP_LOG_LEVEL env consult on the
+# stdio run path, so do NOT "restore" either of those here.
 logging.getLogger().setLevel(logging.ERROR)
 
 mcp = FastMCP(
@@ -166,23 +168,8 @@ mcp = FastMCP(
         "anonymous. "
         "Data from iFixit (CC BY-NC-SA). Non-commercial use only."
     ),
-    # QA Round 12 (F12-2): mcp.run() calls configure_logging(log_level),
-    # whose logging.basicConfig(level=...) RESETS the root logger level —
-    # wiping the ERROR pin above. Pass "ERROR" so the run path keeps the
-    # root logger at ERROR and validation-failure pydantic dumps never
-    # reach stderr.
-    log_level="ERROR",
+    version=__version__,
 )
-
-# Pin serverInfo.version to the package version instead of the mcp library's
-# own version. (FastMCP in the supported mcp>=1.0 range does not accept a
-# version= kwarg; set it on the underlying server directly.) FastMCP's
-# internals may change across mcp releases, so skip the pin gracefully if
-# the attribute disappears rather than hard-crashing at import time.
-try:
-    mcp._mcp_server.version = __version__
-except AttributeError:  # pragma: no cover - future mcp internals
-    pass
 
 
 # ---------------------------------------------------------------------------

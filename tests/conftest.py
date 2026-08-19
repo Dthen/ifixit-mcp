@@ -150,7 +150,7 @@ def client(monkeypatch):
 def app(client):
     """A FastMCP app with all 8 tools registered, wired to the fake client."""
     import ifixit_mcp.server as server_module
-    from mcp.server.fastmcp import FastMCP
+    from fastmcp import FastMCP
 
     app = FastMCP("ifixit-test")
     for name in TOOL_NAMES:

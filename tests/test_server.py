@@ -36,6 +36,15 @@ EXPECTED_TOOLS = {
 # (mirrors the server-side guard for mcp._mcp_server.version).
 def _registered_tools(server):
     """Return the server's {name: tool} dict, or {} if internals changed."""
+    # fastmcp 3.x exposes the public async list_tools(); prefer it, fall
+    # back to the pre-3.x private _tool_manager._tools dict for older envs.
+    list_tools = getattr(server, "list_tools", None)
+    if list_tools is not None:
+        try:
+            tools = asyncio.run(list_tools())
+            return {t.name: t for t in tools}
+        except Exception:
+            pass
     tool_manager = getattr(server, "_tool_manager", None)
     tools = getattr(tool_manager, "_tools", None) if tool_manager is not None else None
     return tools if isinstance(tools, dict) else {}
@@ -627,7 +636,7 @@ def test_sigterm_exits_zero_without_unclosed_warnings(ifixit_reachable):
 
 def test_sigterm_during_startup_exits_zero():
     """QA Round 8 (R8-1): the SIGTERM/SIGINT handlers used to be installed
-    only inside main(), which runs after the ~1.2s `mcp.server.fastmcp`
+    only inside main(), which runs after the ~1.2s `fastmcp` import
     import completes — a SIGTERM in that window died with the default
     disposition (exit -15). The handlers are now installed at module top
     (before the heavy imports), so a signal during startup must exit 0
@@ -734,7 +743,11 @@ def test_sigterm_in_interpreter_bootstrap_window_clean_or_default(delay):
 
 def _console_script() -> Path | None:
     """Path to the installed ifixit-mcp console script (venv bin), or None."""
-    candidate = Path(sys.executable).resolve().parent / "ifixit-mcp"
+    # sys.prefix, not sys.executable.resolve(): the venv python is a symlink
+    # into the hermes-runtime dir, so the resolved parent is NOT the venv
+    # bin — and shutil.which() would then find a stale script from another
+    # venv on PATH. The venv's own bin is what the console script lives in.
+    candidate = Path(sys.prefix) / "bin" / "ifixit-mcp"
     if candidate.is_file():
         return candidate
     found = shutil.which("ifixit-mcp")

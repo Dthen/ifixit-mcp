@@ -34,8 +34,10 @@ Research found **no existing iFixit MCP servers** (see [RESEARCH.md §8](RESEARC
 
 ```bash
 cd /home/kimbo/projects/ifixit-mcp
-# Any Python 3.10+ venv works; this example uses the Hermes agent venv
-/mnt/HC_Volume_105667182/kimbo/.hermes/hermes-agent/venv/bin/python3 -m pip install -e '.[dev]'
+# Any Python 3.10+ venv works; the server runs on the standalone `fastmcp`
+# package (mcp SDK 2.x dropped `mcp.server.fastmcp`)
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
 ```
 
 Run the server (stdio):
@@ -55,10 +57,8 @@ Add to your Hermes `config.yaml`:
 ```yaml
 mcp_servers:
   ifixit:
-    command: /mnt/HC_Volume_105667182/kimbo/.hermes/hermes-agent/venv/bin/python3
+    command: /absolute/path/to/ifixit-mcp/.venv/bin/python3
     args: ['-m', 'ifixit_mcp.server']
-    env:
-      PYTHONPATH: /home/kimbo/projects/ifixit-mcp/src
 ```
 
 ### Claude Desktop
@@ -69,9 +69,8 @@ Add to `claude_desktop_config.json` — **no npx, no Node.js**: this is a pure-P
 {
   "mcpServers": {
     "ifixit": {
-      "command": "/mnt/HC_Volume_105667182/kimbo/.hermes/hermes-agent/venv/bin/python3",
-      "args": ["-m", "ifixit_mcp.server"],
-      "env": {"PYTHONPATH": "/home/kimbo/projects/ifixit-mcp/src"}
+      "command": "/absolute/path/to/ifixit-mcp/.venv/bin/python3",
+      "args": ["-m", "ifixit_mcp.server"]
     }
   }
 }
