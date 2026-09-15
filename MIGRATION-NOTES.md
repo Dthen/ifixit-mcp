@@ -1,0 +1,74 @@
+# ifixit-mcp — Migration Notes (2.x → stdlib-only stateless era server)
+
+Provenance record for the fastmcp-3.4.7 → stdlib-only migration, captured at task T00
+before any edit (baseline-before-any-edit). Repo: `/home/kimbo/projects/ifixit-mcp`.
+All outputs below were pasted raw from commands run on 2026-09-16 at tag
+`pre-migration/20260914`.
+
+## Step 0 — pre-migration tag (CONFIRMED, reused — not created)
+
+Card C.1 named `pre-migration/20260913`; the repo already carries
+`pre-migration/20260914` at HEAD. Tag correction 20260913 → 20260914 recorded here;
+the existing tag is REUSED (not moved, not re-created, no second tag).
+
+```
+$ git rev-parse pre-migration/20260914 HEAD
+b230b17194b233d83528cf484d407090237ff179
+b230b17194b233d83528cf484d407090237ff179
+```
+
+HEAD commit: `b230b17` — "fix: migrate to standalone fastmcp (mcp SDK 2.x dropped
+mcp.server.fastmcp)".
+
+Aborted-run leftovers check: no `golden/`, no `tools/`, no `CHANGELOG.md`, no `v*`
+release tags — all absent (verified 2026-09-16: `ls golden tools CHANGELOG.md` →
+"No such file or directory" for each; `git tag -l 'v*'` → empty). This chain starts
+from zero artifacts: **no pre-migration/20260914-dir artifacts**.
+
+Remote: `git remote -v` shows the clean (scrubbed) public URL
+`https://github.com/Dthen/ifixit-mcp.git`. Per fleet rule this document makes no
+claims about `.git/config` contents.
+
+## Baseline collect — the 542 floor
+
+**The ONLY floor baseline is the OLD production venv collect (`$PYO` =
+`/mnt/HC_Volume_105667182/kimbo/mcp-venvs/ifixit-mcp/bin/python3`, python 3.11.15 +
+fastmcp 3.4.7 + httpx — the interpreter the legacy suite was written against, NEVER
+modified):**
+
+```
+$ $PYO -m pytest --collect-only -q 2>/dev/null | tail -1
+542 tests collected in 2.46s
+```
+
+The post-migration suite must reach collect ≥ 542 under `$PYH` (verified at T29).
+
+**The `$PYH` collect of the legacy suite is NOT the baseline.** `$PYH` =
+`/mnt/HC_Volume_105667182/kimbo/.hermes/hermes-agent/venv/bin/python3` (era-suite
+interpreter; no fastmcp installed). Its legacy-suite collect fails on import — raw
+output:
+
+```
+$ $PYH -m pytest --collect-only -q 2>&1 | tail -2
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+425 tests collected, 1 error in 0.41s
+```
+
+The single collection error is `tests/test_tools.py`:
+`ModuleNotFoundError: No module named 'fastmcp'` — fastmcp is missing in the hermes
+venv, which is exactly why the old venv is the ONLY baseline source above.
+
+## Async census (provenance for the de-async, D5)
+
+`client.py`: 18 `async def` of 45 total `def` lines (27 non-async + 18 = 45);
+`server.py`: 9 `async def` (the 8 tools + `_close_then_exit`). Rerun at T00, actual
+output:
+
+```
+$ git show pre-migration/20260914:src/ifixit_mcp/client.py | grep -c 'async def'
+18
+$ git show pre-migration/20260914:src/ifixit_mcp/client.py | grep -c 'def '
+45
+$ git show pre-migration/20260914:src/ifixit_mcp/server.py | grep -c 'async def'
+9
+```
