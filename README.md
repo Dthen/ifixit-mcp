@@ -34,18 +34,16 @@ Research found **no existing iFixit MCP servers** (see [RESEARCH.md §8](RESEARC
 
 ```bash
 cd /home/kimbo/projects/ifixit-mcp
-# Any Python 3.10+ venv works; the server runs on the standalone `fastmcp`
-# package (mcp SDK 2.x dropped `mcp.server.fastmcp`)
+# Any Python 3.10+ venv works; the server is dependency-free (Python stdlib only)
+# — no fastmcp, no httpx, no external packages needed at runtime
 python3 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
+.venv/bin/pip install -e .
 ```
 
 Run the server (stdio):
 
 ```bash
-ifixit-mcp                                  # console script
-# or
-python -m ifixit_mcp.server                 # module entry point
+.venv/bin/python -m ifixit_mcp.server
 ```
 
 ## Configuration
@@ -107,7 +105,6 @@ iFixit's raw API responses are **far too large for LLM context budgets**, so eve
 Beyond projection, the client keeps memory bounded:
 
 - **Bounded TTL cache** — 256-entry in-memory cache, oldest entries evicted first. TTLs mirror iFixit's CDN edge TTL (observed `x-debug-ttl: 1800`): 30 min for guides/devices/categories/schedules/users, 1 hour for media. Entries are deep-copied on read and write so callers can never corrupt cached data (category-tree *navigation* reads the cached tree without copying — it is strictly read-only).
-- **Cache stampede protection** — concurrent identical requests share one in-flight upstream call; a failed fetch clears its marker so retries work.
 - **Volatile endpoints never cached** — search (`/suggest`) and paginated lists (`/guides`, `/users/{id}/guides`) bypass the cache entirely.
 - **No bulk access** — there is no tool that enumerates the corpus; every tool is a targeted, on-demand lookup.
 
@@ -116,10 +113,10 @@ Beyond projection, the client keeps memory bounded:
 Test-driven workflow: client behavior → server tool wiring → end-to-end tool tests.
 
 ```bash
-# Install with dev dependencies
-pip install -e '.[dev]'
+# Install
+pip install -e .
 
-# Run the full suite (542 tests)
+# Run the full suite (557 tests)
 pytest tests/ -v
 ```
 
@@ -129,16 +126,14 @@ Project layout:
 ifixit-mcp/
 ├── src/ifixit_mcp/
 │   ├── __init__.py
-│   ├── client.py      # IfixitClient — async httpx client, all API logic
-│   ├── launcher.py    # stdlib-only entry point: installs startup signal
-│   │                  #   handlers before importing mcp, then delegates to
-│   │                  #   server.main()
-│   └── server.py      # FastMCP tool definitions (thin wrappers + projections)
+│   ├── client.py      # IfixitClient — sync urllib client, all API logic
+│   └── server.py      # era-only JSON-RPC server (thin handlers + projections)
 ├── tests/
 │   ├── conftest.py
 │   ├── test_client.py
 │   ├── test_server.py
 │   └── test_tools.py
+├── CHANGELOG.md       # release history (Keep a Changelog)
 ├── RESEARCH.md        # API research findings (live-tested with curl)
 ├── openapi.json       # Official iFixit API 2.0 OpenAPI 3.1 spec (1.16 MB)
 └── pyproject.toml
@@ -150,32 +145,54 @@ ifixit-mcp/
 LLM / MCP client
       │  (JSON-RPC over stdio)
       ▼
-launcher.py ── stdlib-only console-script entry (ifixit-mcp command)
-      │        • installs startup signal handlers BEFORE importing mcp
-      │        • delegates to server.main()
-      ▼
-server.py  ── 8 × @mcp.tool() async wrappers
-      │        • input validation, response projection
+server.py  ── era-only JSON-RPC 2.0 server (stdio loop)
+      │        • input validation at dispatch
       │        • every exception → raised error (isError: true on the
-      │          wire, message "<prefix>: <reason>", never a traceback)
-      │        • lazy shared client (created on first tool call, closed at exit)
+      │          wire, message "Error executing tool <name>: <prefix>:
+      │          <reason>", never a traceback)
       ▼
-client.py  ── IfixitClient (async httpx → https://www.ifixit.com/api/2.0)
+client.py  ── IfixitClient (sync urllib → https://www.ifixit.com/api/2.0)
               • descriptive User-Agent on every request (no fabricated URL)
               • bounded in-memory TTL cache (256 entries, deep-copied)
-              • concurrency-safe rate limiter (0.5 s minimum interval, locked)
-              • cache stampede dedup (one upstream call per concurrent key)
-              • 429 retry with exponential backoff (honors Retry-After, capped at 8s, ≤3 retries)
+              • simple rate limiter (minimum interval between requests)
+              • 429 retry with exponential backoff (honors Retry-After,
+                capped at 8s, ≤3 retries)
               • error mapping: 400/401 → ValueError, 403 → ForbiddenError,
                 404 → NotFoundError (both ValueError subclasses)
               • response compaction: _summarize_guide, _full_guide,
                 _project_device, _compact_guide_item, _html_to_text
 ```
 
-- **`launcher.py`** — the stdlib-only console-script entry (backing the `ifixit-mcp` command): installs startup signal handlers before the heavy `mcp` import, then delegates to `server.main()` (which re-installs the full close-client handler before serving). **Import-footgun:** importing `ifixit_mcp.launcher` (rather than running the `ifixit-mcp` command) installs process-wide SIGTERM/SIGINT handlers (`os._exit(0)`) as an import-time side effect, with no `__main__` guard — library consumers embedding ifixit-mcp should import `ifixit_mcp.server` instead.
-- **Startup signals:** a SIGTERM/SIGINT in the first ~100ms of interpreter bootstrap (before the module-top handler install runs) may hit the default disposition (exit -15); signals after startup are handled cleanly (exit 0, client closed).
-- **`client.py`** — `IfixitClient` owns all HTTP, caching, rate limiting, retry, and response compaction. Every method validates its inputs *before* any network I/O, and translates 404s into per-resource messages (`Guide not found: 1220`, `Device not found: iPhone`, ...).
-- **`server.py`** — a FastMCP server (`ifixit`) with 8 thin async tools. Each tool delegates to the client, applies the final compact projection (e.g. the 200-char search summary truncation), and converts every exception into a raised error (`Error executing tool <name>: <prefix>: <reason>` on the wire, `isError: true`). The server's instructions and every tool description carry the iFixit data attribution (CC BY-NC-SA).
+- **`server.py`** — the stdlib-only era server. Reads newline-delimited JSON-RPC 2.0 requests from stdin, dispatches to handlers via `validate_args` (hand-written, no pydantic), and writes results to stdout. The one supported entry point is `server/discover` (returning `supportedVersions: ["2026-07-28"]`); the legacy `initialize` method returns JSON-RPC error `-32601` by design (D2). Every result carries the era-strict `resultType`/`ttlMs`/`cacheScope` triple. Tools never declare `outputSchema`. Tool-level failures return `isError` results; protocol faults use JSON-RPC error codes. No launcher, no SIGTERM/atexit handling, no framework — just Python stdlib.
+
+## Protocol
+
+This server speaks the **2026-07-28 stateless era** of the MCP protocol — no
+framework, no external dependencies, just Python stdlib over newline-delimited
+JSON-RPC 2.0 on stdio.
+
+- **Era-only support.** `server/discover` returns `supportedVersions:
+  ["2026-07-28"]`. The legacy `initialize` method returns JSON-RPC error
+  `-32601` by design (D2) — the era model is stateless; there is no
+  session, no capability negotiation, no `instructions`.
+- **Every result carries the era-strict triple:** `resultType` ("complete"),
+  `ttlMs` (0), and `cacheScope` ("private") — stamped on every result by
+  `era_result()`, not by the framework.
+- **Tools never declare `outputSchema`** — the D3 trap (where declaring it
+  forces `structuredContent` emission and breaks stateless clients) is
+  avoided at the source. The tool listing is the literal `TOOLS` constant.
+- **Tool failures return `isError` results** (`{"content": [...], "isError":
+  true}`) with the wire text `Error executing tool <name>: <prefix>:
+  <reason>` — never as JSON-RPC error codes, never as stack traces.
+- **Protocol faults use JSON-RPC error codes** — malformed requests,
+  unknown methods, and dispatch-level exceptions return proper `{"error":
+  {"code": ..., "message": ...}}` objects.
+- **No launcher, no signals, no atexit.** The server is started with `python
+  -m ifixit_mcp.server`. It exits only on stdin EOF; SIGTERM is not trapped;
+  the OS reclaims sockets on process exit.
+- **Hermes auto and stateless both connect.** The standard config (`command:
+  <venv-python>`, `args: ['-m', 'ifixit_mcp.server']`) works for both the
+  auto-detect and stateless transport modes.
 
 ## Known limitations
 
