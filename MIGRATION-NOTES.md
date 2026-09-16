@@ -89,7 +89,9 @@ c9dc9047e8fec3ac4d7c33cefe9ff24d8baa80c326b8dc7b3378ef626064f411  golden/ifixit.
 ruling D3 requires the migrated server to STRIP it (asserted absent by later
 era-suite wire tasks).
 
-## Behavior log
+## Behavior log (T22 port — test_tools de-async, 8 families + traceback pins)
+
+**T22 — port tool test classes (8 families + traceback-pin widening onto URLError/TimeoutError) (2026-09-16).** `tests/test_tools.py` de-async complete. 58 collected / 58 green in 0.15s. Mechanics: deleted the `_call_tool` fastmcp-ToolResult shim → direct sync calls for tool-class tests; `handle_call(name, args)` for wire/real_server tests. Deleted 2 cancel tests (ledger family B) and 7 QA classes (T223 owns the QA batch). `httpx.InvalidURL` → `urllib.error.URLError`; added `TimeoutError` to the traceback-pin parametrized test (7 params total). `request.url` → `request.full_url` (urllib Request shape). All error-path message substrings byte-stable; §5 wrapper-only text change: legacy `Error calling tool ...` prefix → `handle_call` returns `{"error": ...}`. `test_server.py` remains RED per the ledger (T24). Combined with client + era + golden + seam: 470 passed in 3.05s.
 
 Documented wire/behavior changes from the legacy fastmcp server, newest last.
 
