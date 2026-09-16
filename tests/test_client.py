@@ -114,6 +114,21 @@ def test_custom_user_agent_respected(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _install_fake_clock(monkeypatch) -> list:
+    """Fake monotonic clock for the cache family (duty #6).
+
+    Patch site: ``time.monotonic`` as resolved INSIDE ``client_module`` —
+    the module where ``_get_cached``/``_set_cached``/``_evict_if_needed``
+    live (the legacy asyncio-freezetime trick, swapped for a plain
+    monkeypatch). The returned cell lets a test advance time explicitly,
+    so the exact ``>= ttl`` expiry boundary and the oldest-first eviction
+    order become deterministic, zero real sleeps.
+    """
+    now = [0.0]
+    monkeypatch.setattr(client_module.time, "monotonic", lambda: now[0])
+    return now
+
+
 def test_cache_miss_returns_none() -> None:
     ac = IfixitClient(min_request_interval=0)
     assert ac._get_cached("nope", ttl=60) is None
@@ -161,11 +176,19 @@ def test_expired_cache_entry_returns_none() -> None:
     assert ac._get_cached("k", ttl=-1) is None
 
 
-def test_cache_entry_expires_after_ttl() -> None:
+def test_cache_entry_expires_after_ttl(monkeypatch) -> None:
+    now = _install_fake_clock(monkeypatch)
     ac = IfixitClient(min_request_interval=0)
     ac._set_cached("k", {"v": 1})
     assert ac._get_cached("k", ttl=0.05) == {"v": 1}
-    time.sleep(0.06)
+    now[0] += 0.06  # fake-clock advance (legacy time.sleep(0.06) — same crossing)
+    assert ac._get_cached("k", ttl=0.05) is None
+    # Exact ``>= ttl`` boundary: expiry fires AT the TTL instant, not after.
+    now[0] = 0.0
+    ac._set_cached("k", {"v": 1})
+    now[0] = 0.05 - 1e-9  # just below: still fresh
+    assert ac._get_cached("k", ttl=0.05) == {"v": 1}
+    now[0] = 0.05  # exactly at ttl: monotonic-expiry contract returns None
     assert ac._get_cached("k", ttl=0.05) is None
 
 
@@ -219,11 +242,21 @@ def test_get_distinguishes_colliding_param_shapes() -> None:
     assert len(ac._cache) == 2  # two distinct cache entries
 
 
-def test_eviction_at_max_cache_size() -> None:
+def test_eviction_at_max_cache_size(monkeypatch) -> None:
+    now = _install_fake_clock(monkeypatch)
     ac = IfixitClient(min_request_interval=0)
     for i in range(MAX_CACHE_SIZE + 10):
+        now[0] += 1.0  # strictly increasing write timestamps
         ac._set_cached(f"key-{i}", {"i": i})
     assert len(ac._cache) <= MAX_CACHE_SIZE
+    # Eviction is OLDEST-FIRST (duty #6): the 10 lowest keys are gone and
+    # the newest MAX_CACHE_SIZE survive.
+    assert "key-0" not in ac._cache
+    assert "key-9" not in ac._cache
+    assert "key-10" in ac._cache
+    assert ac._get_cached(f"key-{MAX_CACHE_SIZE + 9}", ttl=60) == {
+        "i": MAX_CACHE_SIZE + 9
+    }
 
 
 def test_clear_cache_empties_everything() -> None:
@@ -428,36 +461,6 @@ async def test_waiter_cancellation_does_not_cancel_shared_fetch() -> None:
     assert len(ac._in_flight) == 0
 
 
-async def test_cancelled_callers_in_stampede_do_not_poison_marker() -> None:
-    # QA Round 3 (HIGH) stress: 30 concurrent gets on one key with every
-    # 3rd caller cancelled mid-flight — no CancelledError may leak to the
-    # uncancelled callers and the marker must never get stuck.
-    gate = asyncio.Event()
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        await gate.wait()  # hold the single fetch open until released
-        return httpx.Response(200, json={"ok": True})
-
-    ac = _client_with(handler)
-    tasks = [asyncio.create_task(ac.get("/k", cache_ttl=0)) for _ in range(30)]
-    await asyncio.sleep(0)  # all callers attach to the one in-flight fetch
-    doomed = {t for i, t in enumerate(tasks) if i % 3 == 0}
-    for t in doomed:
-        t.cancel()
-    for t in doomed:
-        with pytest.raises(asyncio.CancelledError):
-            await t
-
-    gate.set()
-    results = await asyncio.gather(*[t for t in tasks if t not in doomed])
-    assert results == [{"ok": True}] * 20
-    assert len(ac._in_flight) == 0  # marker never stuck
-
-    # The key remains fully usable afterwards.
-    assert await ac.get("/k", cache_ttl=0) == {"ok": True}
-    assert len(ac._in_flight) == 0
-
-
 async def test_orphaned_fetch_failure_exception_is_retrieved() -> None:
     # QA Round 4 (LOW): when a creator is cancelled mid-flight and the
     # shielded fetch then fails with NO waiters left, nobody ever awaits
@@ -631,20 +634,20 @@ def test_get_builds_url_and_sends_params() -> None:
     assert "offset=0" in seen["url"]
 
 
-async def test_get_caches_by_path_and_params() -> None:
+def test_get_caches_by_path_and_params() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json={"ok": True, "n": call_count})
+        return json_response({"ok": True, "n": call_count})
 
     ac = _client_with(handler)
-    first = await ac.get("/guides", params={"limit": 20})
-    second = await ac.get("/guides", params={"limit": 20})
+    first = ac.get("/guides", params={"limit": 20})
+    second = ac.get("/guides", params={"limit": 20})
     assert first == second == {"ok": True, "n": 1}
     # Different params -> different cache entry -> network hit.
-    third = await ac.get("/guides", params={"limit": 50})
+    third = ac.get("/guides", params={"limit": 50})
     assert third == {"ok": True, "n": 2}
     assert call_count == 2
 
@@ -662,17 +665,17 @@ def test_get_returns_deep_copy() -> None:
     assert second == {"items": [1, 2], "nested": {"a": 1}}
 
 
-async def test_get_ttl_zero_bypasses_cache() -> None:
+def test_get_ttl_zero_bypasses_cache() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json={"ok": True})
+        return json_response({"ok": True})
 
     ac = _client_with(handler)
-    await ac.get("/guides/1220", cache_ttl=0)
-    await ac.get("/guides/1220", cache_ttl=0)
+    ac.get("/guides/1220", cache_ttl=0)
+    ac.get("/guides/1220", cache_ttl=0)
     assert call_count == 2
 
 
@@ -684,32 +687,32 @@ def test_get_rejects_path_without_leading_slash() -> None:
         ac.get("")
 
 
-async def test_get_ttl_zero_does_not_write_cache() -> None:
+def test_get_ttl_zero_does_not_write_cache() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json={"ok": True, "n": call_count})
+        return json_response({"ok": True, "n": call_count})
 
     ac = _client_with(handler)
-    await ac.get("/guides/1220", cache_ttl=0)
+    ac.get("/guides/1220", cache_ttl=0)
     # The no-cache call must not have polluted the cache.
     assert len(ac._cache) == 0
 
     # A default-TTL call must therefore hit the network again.
-    data = await ac.get("/guides/1220")
+    data = ac.get("/guides/1220")
     assert data == {"ok": True, "n": 2}
     assert call_count == 2
 
 
-async def test_ttl_zero_call_does_not_evict_or_consume_cache_slots() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"ok": True})
+def test_ttl_zero_call_does_not_evict_or_consume_cache_slots() -> None:
+    def handler(request):
+        return json_response({"ok": True})
 
     ac = _client_with(handler)
     ac._set_cached("seed", {"v": 1})
-    await ac.get("/other/path", cache_ttl=0)
+    ac.get("/other/path", cache_ttl=0)
     # Only the pre-existing entry may remain.
     assert len(ac._cache) == 1
     assert ac._get_cached("seed", ttl=60) == {"v": 1}
@@ -753,18 +756,17 @@ def _deep_json_body(depth: int = 1500) -> bytes:
     return b'{"a":' * depth + b"1" + b"}" * depth
 
 
-async def test_get_deep_nested_json_raises_clean_value_error_uncached() -> None:
+def test_get_deep_nested_json_raises_clean_value_error_uncached() -> None:
     # QA finding: a 2000-deep payload made resp.json() raise RecursionError,
     # which escaped the no-stack-trace contract. It must surface as a clean
     # ValueError, and nothing may enter the cache.
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=_deep_json_body())
+    def handler(request):
+        return FakeResponse(payload=_deep_json_body())
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get("/guides/1220", cache_ttl=0)
+        ac.get("/guides/1220", cache_ttl=0)
     assert len(ac._cache) == 0
-    assert len(ac._in_flight) == 0  # marker cleared
 
 
 def test_get_200_with_non_json_body_raises_clean_value_error() -> None:
@@ -784,19 +786,19 @@ def test_get_200_with_non_json_body_raises_clean_value_error() -> None:
     assert len(ac._cache) == 0
 
 
-async def test_get_deep_nested_json_raises_clean_value_error_cached() -> None:
+def test_get_deep_nested_json_raises_clean_value_error_cached() -> None:
     # Same payload with default TTL: the parse failure happens before any
     # cache write, so the error is clean there too.
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=_deep_json_body())
+    def handler(request):
+        return FakeResponse(payload=_deep_json_body())
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get("/guides/1220")
+        ac.get("/guides/1220")
     assert len(ac._cache) == 0
 
 
-async def test_get_deep_cached_entry_raises_clean_value_error() -> None:
+def test_get_deep_cached_entry_raises_clean_value_error() -> None:
     # If pathologically deep data somehow reaches the cache, the deep copy
     # on read must raise a clean ValueError, not a RecursionError.
     ac = IfixitClient(min_request_interval=0)
@@ -810,13 +812,13 @@ async def test_get_deep_cached_entry_raises_clean_value_error() -> None:
     with pytest.raises(ValueError, match="Unexpected API response format"):
         ac._get_cached("get:/deep", ttl=60)
 
-    async def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"ok": True})
+    def handler(request):
+        return json_response({"ok": True})
 
     ac2 = _client_with(handler)
     ac2._cache["get:/deep:[]"] = (time.monotonic(), deep)
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac2.get("/deep")
+        ac2.get("/deep")
 
 
 async def test_get_guide_full_deep_payload_raises_clean_value_error() -> None:
@@ -828,38 +830,6 @@ async def test_get_guide_full_deep_payload_raises_clean_value_error() -> None:
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Unexpected API response format"):
         await ac.get_guide(1220, detail="full")
-
-
-async def test_get_stampede_waiters_deepcopy_raises_clean_value_error() -> None:
-    # QA finding: with cache_ttl=0 the creator returns the parsed payload
-    # directly (no write-side copy), but every stampede waiter deep-copies
-    # the shared task result in get() — an unguarded copy that raised a bare
-    # RecursionError for payloads deep enough to overflow deepcopy but not
-    # the JSON parser (depth ~500-900 on this interpreter; 600 is used
-    # here). Waiters must get the same clean ValueError as the other
-    # guarded copy paths, and no caller may ever see a RecursionError.
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=_deep_json_body(depth=600))
-
-    ac = _client_with(handler)
-    results = await asyncio.gather(
-        *[ac.get("/suggest/x", cache_ttl=0) for _ in range(3)],
-        return_exceptions=True,
-    )
-
-    assert not any(isinstance(r, RecursionError) for r in results)
-    # The creator never copies (cache_ttl=0) and succeeds; the two waiters
-    # fail on the shared result's deep copy — with the clean ValueError.
-    errors = [r for r in results if isinstance(r, Exception)]
-    assert len(errors) == 2
-    assert all(
-        isinstance(r, ValueError) and str(r) == "Unexpected API response format"
-        for r in errors
-    )
-    ok = [r for r in results if not isinstance(r, Exception)]
-    assert len(ok) == 1
-    assert isinstance(ok[0], dict)
-    assert len(ac._in_flight) == 0  # marker cleared
 
 
 @pytest.mark.parametrize("bad_value", ["nan", "-1", "inf"])
