@@ -5,6 +5,45 @@ before any edit (baseline-before-any-edit). Repo: `/home/kimbo/projects/ifixit-m
 All outputs below were pasted raw from commands run on 2026-09-16 at tag
 `pre-migration/20260914`.
 
+## T25 — validation wire suite (6): missing-param pydantic-dump leak replaced by clean message, README + behavior-log updated (2026-09-16)
+
+`tests/test_validation_wire.py` (NEW, 6 tests, all green in 0.27s): the
+coercion contract at the new seam — subprocess/stdio tests that spawn
+`python -m ifixit_mcp.server` to verify the validation path end-to-end.
+
+**6 tests (2 WIRE via subprocess, 4 UNIT via in-process handle_call):**
+1. `test_missing_required_param_clean_error` (WIRE) — `search_guides {}`
+   → compact `{"error":"Search failed: query must be a non-empty string"}`
+   + isError + no "pydantic"/"[type=missing]" in text or stderr (the T03
+   legacy-dump fixture is the before-image).
+2. `test_number_accepted_as_string` (UNIT) — `handle_call("get_guide",
+   {"guideid": 1220})` with fake client raising `ValueError("Guide not
+   found: 1220")` → error text contains "Guide lookup failed: Guide not
+   found: 1220" — proves the int COERCED and reached the client, not a
+   validation rejection.
+3. `test_bool_rejected_cleanly` (UNIT) — `{"guideid": true}` → "guideid
+   must be a positive integer, got 'True'".
+4. `test_null_optional_falls_back_to_default` (WIRE) — `get_guide
+   {"guideid": 0, "detail": null}` → validation error names guideid, NOT
+   "detail must be…" — proves null detail fell back to "summary".
+5. `test_include_guides_spellings` (UNIT) — table-driven on
+   `_parse_include_guides`: "TRUE"/1/0/true/false/2 → outcomes per QA-R7
+   pin (2 → clean error).
+6. `test_string_cap_message` (UNIT) — "x"*100001 query → "exceeds maximum
+   length of 100000 characters" family, pre-network.
+
+**README fix:** the "one residual library-level leak" sentence in the
+Known-limitations section (README.md:182) is replaced: it now states that
+a missing required parameter yields a clean message (no dump) since
+validation is hand-written at dispatch.
+
+**Behavior-log entry:** legacy dump bytes (T03 fixture) ↔ new clean text,
+"documented change; sole client is Hermes (D2 rationale)".
+
+Combined with test_server (19) + test_tools (117) + test_client (387) +
+test_stateless_era (18) + test_golden_frozen (4) + test_seam_differential:
+551 collected, 551 green.
+
 ## T24 — server tests ported: handshake replaced, signal/atexit suite deleted (ledger family-C closed) (2026-09-16)
 
 `tests/test_server.py` fully rewritten against the stdlib-only era server.

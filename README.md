@@ -179,7 +179,7 @@ client.py  ── IfixitClient (async httpx → https://www.ifixit.com/api/2.0)
 
 ## Known limitations
 
-- Every tool parameter is string-typed with explicit coercion: JSON numbers are coerced to strings and then validated (`get_guide` with `guideid: 1220` works; `search_guides` with `query: 0` searches for `"0"`); JSON booleans and junk types are rejected, and nulls are rejected for required params (omitted for optional ones) — all with clean family messages, never silent `true → 1` fetches, searches for the literal `"None"`, or raw pydantic dumps. The one residual library-level leak: FastMCP (mcp 1.26) exposes no validation-error hook, so a **missing required parameter** (e.g. calling `search_guides` with no arguments at all) still surfaces as FastMCP's own `[type=missing]` pydantic dump — there is no hook to intercept it. Everything the client or tool body can see is converted to a clean message.
+- Every tool parameter is string-typed with explicit coercion: JSON numbers are coerced to strings and then validated (`get_guide` with `guideid: 1220` works; `search_guides` with `query: 0` searches for `"0"`); JSON booleans and junk types are rejected, and nulls are rejected for required params (omitted for optional ones) — all with clean family messages, never silent `true → 1` fetches, searches for the literal `"None"`, or raw pydantic dumps. A missing required parameter (e.g. calling `search_guides` with no arguments at all) now also yields a clean message — validation is hand-written at dispatch (`validate_args`/`handle_call`, T09), so no validation library runs in the process and no raw dump can ever surface. Everything the client or dispatch path can see is converted to a clean message.
 
 ## License
 
