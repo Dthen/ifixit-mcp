@@ -2932,11 +2932,11 @@ def _maintenance_payload(*, inherited: str | None = "Nintendo Switch Family") ->
 # ---------------------------------------------------------------------------
 
 
-async def test_get_device_projects_summary_only() -> None:
+def test_get_device_projects_summary_only() -> None:
     payload = _device_wiki_payload()
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_device("iPhone 13")
+    data = ac.get_device("iPhone 13")
 
     # Only the projected keys are present.
     assert set(data.keys()) == {
@@ -2992,43 +2992,43 @@ async def test_get_device_projects_summary_only() -> None:
         assert stripped not in data
 
 
-async def test_get_device_summary_truncated_to_500_chars() -> None:
+def test_get_device_summary_truncated_to_500_chars() -> None:
     payload = _device_wiki_payload(long_description=True)
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_device("iPhone 13")
+    data = ac.get_device("iPhone 13")
 
     assert data["summary"] == payload["description"][:500]
     assert len(data["summary"]) == 500
 
 
 @pytest.mark.parametrize("missing", ["absent", "null"])
-async def test_get_device_repairability_score_omitted_when_unset(missing) -> None:
+def test_get_device_repairability_score_omitted_when_unset(missing) -> None:
     payload = _device_wiki_payload()
     if missing == "absent":
         del payload["repairability_score"]
     else:
         payload["repairability_score"] = None
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_device("iPhone 13")
+    data = ac.get_device("iPhone 13")
 
     assert "repairability_score" not in data
 
 
-async def test_get_device_counts_default_to_zero_when_keys_missing() -> None:
+def test_get_device_counts_default_to_zero_when_keys_missing() -> None:
     payload = _device_wiki_payload()
     del payload["parts"]
     del payload["tools"]
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_device("iPhone 13")
+    data = ac.get_device("iPhone 13")
 
     assert data["parts_count"] == 0
     assert data["tools_count"] == 0
 
 
-async def test_get_device_parts_object_counts_summed_categories() -> None:
+def test_get_device_parts_object_counts_summed_categories() -> None:
     # QA finding: the live API returns `parts` as an OBJECT
     # ({url, categories: [{tag, count, url}]}) for CATEGORY wikis — the
     # code counted only lists, so parts_count was permanently 0 (verified
@@ -3045,111 +3045,111 @@ async def test_get_device_parts_object_counts_summed_categories() -> None:
             "not-a-dict",
         ],
     }
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_device("iPhone 13")
+    data = ac.get_device("iPhone 13")
 
     assert data["parts_count"] == 56
     assert data["tools_count"] == 1
 
 
-async def test_get_device_parts_empty_object_counts_zero() -> None:
+def test_get_device_parts_empty_object_counts_zero() -> None:
     payload = _device_wiki_payload()
     payload["parts"] = {"url": "https://www.ifixit.com/Store/Parts/iPhone-13", "categories": []}
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_device("iPhone 13")
+    data = ac.get_device("iPhone 13")
 
     assert data["parts_count"] == 0
 
 
-async def test_get_device_404_raises_device_not_found() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"message": "Endpoint not found"})
+def test_get_device_404_raises_device_not_found() -> None:
+    def handler(request):
+        return json_response({"message": "Endpoint not found"}, status_code=404)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Device not found: iPhone 13"):
-        await ac.get_device("iPhone 13")
+        ac.get_device("iPhone 13")
 
 
 @pytest.mark.parametrize("bad", ["", "   ", "\t\n", None, 42])
-async def test_get_device_rejects_invalid_title(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_device_wiki_payload()))
+def test_get_device_rejects_invalid_title(bad) -> None:
+    ac = _client_with(lambda r: json_response(_device_wiki_payload()))
     with pytest.raises(ValueError, match="title"):
-        await ac.get_device(bad)
+        ac.get_device(bad)
 
 
-async def test_get_device_rejects_overlong_title() -> None:
+def test_get_device_rejects_overlong_title() -> None:
     # QA Round 13 (R13-5): titles are capped at 100_000 chars with a
     # clean ValueError before any network IO or quote() expansion.
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_device_wiki_payload())
+        return json_response(_device_wiki_payload())
 
     ac = _client_with(handler)
     with pytest.raises(
         ValueError, match="title exceeds maximum length of 100000 characters"
     ):
-        await ac.get_device("x" * 100_001)
+        ac.get_device("x" * 100_001)
     assert call_count == 0
 
 
-async def test_get_device_title_encoded_in_path() -> None:
+def test_get_device_title_encoded_in_path() -> None:
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        return httpx.Response(200, json=_device_wiki_payload())
+    def handler(request):
+        seen["url"] = request.full_url
+        return json_response(_device_wiki_payload())
 
     ac = _client_with(handler)
-    await ac.get_device("  iPhone 13  ")
+    ac.get_device("  iPhone 13  ")
     assert "/wikis/CATEGORY/iPhone%2013" in seen["url"]
 
 
 @pytest.mark.parametrize("ns", ["WIKI", "CATEGORY", "INFO", "ITEM", "USER", "TEAM"])
-async def test_get_device_accepts_all_documented_namespaces(ns) -> None:
+def test_get_device_accepts_all_documented_namespaces(ns) -> None:
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        return httpx.Response(200, json=_device_wiki_payload())
+    def handler(request):
+        seen["url"] = request.full_url
+        return json_response(_device_wiki_payload())
 
     ac = _client_with(handler)
-    await ac.get_device("iPhone 13", namespace=ns)
+    ac.get_device("iPhone 13", namespace=ns)
     assert f"/wikis/{ns}/iPhone%2013" in seen["url"]
 
 
 @pytest.mark.parametrize(
     "bad", ["", "   ", None, 42, "wiki", "category", "WIKIS", "GUIDE", "User"]
 )
-async def test_get_device_rejects_invalid_namespace_before_io(bad) -> None:
+def test_get_device_rejects_invalid_namespace_before_io(bad) -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_device_wiki_payload())
+        return json_response(_device_wiki_payload())
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="namespace"):
-        await ac.get_device("iPhone 13", namespace=bad)
+        ac.get_device("iPhone 13", namespace=bad)
     assert call_count == 0  # rejected before any network IO
 
 
-async def test_get_device_cached_second_call_no_network() -> None:
+def test_get_device_cached_second_call_no_network() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_device_wiki_payload())
+        return json_response(_device_wiki_payload())
 
     ac = _client_with(handler)
-    first = await ac.get_device("iPhone 13")
-    second = await ac.get_device("iPhone 13")
+    first = ac.get_device("iPhone 13")
+    second = ac.get_device("iPhone 13")
     assert first == second
     assert call_count == 1  # TTL_30MIN cache served the second call
 
@@ -3159,20 +3159,20 @@ async def test_get_device_cached_second_call_no_network() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_list_device_guides_merges_guides_then_featured_deduped() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_device_wiki_payload()))
+def test_list_device_guides_merges_guides_then_featured_deduped() -> None:
+    ac = _client_with(lambda r: json_response(_device_wiki_payload()))
 
-    data = await ac.list_device_guides("iPhone 13")
+    data = ac.list_device_guides("iPhone 13")
 
     # guides[] first, then featured_guides[]; guide 1001 appears in both
     # lists but must be returned once.
     assert [g["guideid"] for g in data] == [1001, 1002, 1003]
 
 
-async def test_list_device_guides_compact_projection() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_device_wiki_payload()))
+def test_list_device_guides_compact_projection() -> None:
+    ac = _client_with(lambda r: json_response(_device_wiki_payload()))
 
-    data = await ac.list_device_guides("iPhone 13")
+    data = ac.list_device_guides("iPhone 13")
 
     assert len(data) == 3
     item = data[0]
@@ -3194,13 +3194,13 @@ async def test_list_device_guides_compact_projection() -> None:
     )
 
 
-async def test_list_device_guides_missing_optional_keys_omitted() -> None:
+def test_list_device_guides_missing_optional_keys_omitted() -> None:
     payload = _device_wiki_payload()
     payload["guides"] = [_wiki_guide_item(2001, "Minimal Guide", with_optional=False)]
     payload["featured_guides"] = []
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.list_device_guides("iPhone 13")
+    data = ac.list_device_guides("iPhone 13")
 
     assert len(data) == 1
     # difficulty/time_required_max/image_thumbnail are not fabricated.
@@ -3208,33 +3208,33 @@ async def test_list_device_guides_missing_optional_keys_omitted() -> None:
     assert data[0]["guideid"] == 2001
 
 
-async def test_list_device_guides_missing_lists_yield_empty() -> None:
+def test_list_device_guides_missing_lists_yield_empty() -> None:
     payload = _device_wiki_payload()
     del payload["guides"]
     del payload["featured_guides"]
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    assert await ac.list_device_guides("iPhone 13") == []
+    assert ac.list_device_guides("iPhone 13") == []
 
 
-async def test_list_device_guides_404_raises_device_not_found() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"message": "Endpoint not found"})
+def test_list_device_guides_404_raises_device_not_found() -> None:
+    def handler(request):
+        return json_response({"message": "Endpoint not found"}, status_code=404)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Device not found: iPhone 13"):
-        await ac.list_device_guides("iPhone 13")
+        ac.list_device_guides("iPhone 13")
 
 
 @pytest.mark.parametrize("bad", ["", "   ", None, 42])
-async def test_list_device_guides_rejects_invalid_title(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_device_wiki_payload()))
+def test_list_device_guides_rejects_invalid_title(bad) -> None:
+    ac = _client_with(lambda r: json_response(_device_wiki_payload()))
     with pytest.raises(ValueError, match="title"):
-        await ac.list_device_guides(bad)
+        ac.list_device_guides(bad)
 
 
 @pytest.mark.parametrize("bad_guideid", [[1, 2], {"id": 1}, True])
-async def test_list_device_guides_non_scalar_guideid_raises_clean_value_error(
+def test_list_device_guides_non_scalar_guideid_raises_clean_value_error(
     bad_guideid,
 ) -> None:
     # QA Round 5 (R5-2): an unhashable guideid (list/dict) used to raise a
@@ -3247,9 +3247,9 @@ async def test_list_device_guides_non_scalar_guideid_raises_clean_value_error(
         {"guideid": bad_guideid, "title": "Malformed"},
     ]
     payload["featured_guides"] = []
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.list_device_guides("iPhone 13")
+        ac.list_device_guides("iPhone 13")
 
 
 # ---------------------------------------------------------------------------
@@ -3257,11 +3257,11 @@ async def test_list_device_guides_non_scalar_guideid_raises_clean_value_error(
 # ---------------------------------------------------------------------------
 
 
-async def test_get_maintenance_schedule_returns_schedules_with_triggers() -> None:
+def test_get_maintenance_schedule_returns_schedules_with_triggers() -> None:
     payload = _maintenance_payload()
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_maintenance_schedule("iPhone 13")
+    data = ac.get_maintenance_schedule("iPhone 13")
 
     assert data == {
         "schedules": payload["schedules"],
@@ -3277,50 +3277,50 @@ async def test_get_maintenance_schedule_returns_schedules_with_triggers() -> Non
     assert schedule["triggers"][1]["trigger_type"] == "time"
 
 
-async def test_get_maintenance_schedule_null_inherited_from_omitted() -> None:
+def test_get_maintenance_schedule_null_inherited_from_omitted() -> None:
     # inheritedFrom: null (the device's own schedule) must not produce an
     # inherited_from key — the projection never fabricates fields.
     payload = _maintenance_payload(inherited=None)
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_maintenance_schedule("iPhone 13")
+    data = ac.get_maintenance_schedule("iPhone 13")
 
     assert data == {"schedules": payload["schedules"]}
     assert "inherited_from" not in data
 
 
-async def test_get_maintenance_schedule_missing_schedules_key_returns_empty() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json={"foo": "bar"}))
+def test_get_maintenance_schedule_missing_schedules_key_returns_empty() -> None:
+    ac = _client_with(lambda r: json_response({"foo": "bar"}))
 
-    assert await ac.get_maintenance_schedule("iPhone 13") == {"schedules": []}
+    assert ac.get_maintenance_schedule("iPhone 13") == {"schedules": []}
 
 
-async def test_get_maintenance_schedule_path_uses_maintenance_endpoint() -> None:
+def test_get_maintenance_schedule_path_uses_maintenance_endpoint() -> None:
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        return httpx.Response(200, json=_maintenance_payload())
+    def handler(request):
+        seen["url"] = request.full_url
+        return json_response(_maintenance_payload())
 
     ac = _client_with(handler)
-    await ac.get_maintenance_schedule("iPhone 13")
+    ac.get_maintenance_schedule("iPhone 13")
     assert "/wikis/maintenance/CATEGORY/iPhone%2013" in seen["url"]
 
 
-async def test_get_maintenance_schedule_404_raises_specific_message() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"message": "Endpoint not found"})
+def test_get_maintenance_schedule_404_raises_specific_message() -> None:
+    def handler(request):
+        return json_response({"message": "Endpoint not found"}, status_code=404)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="No maintenance schedule for: iPhone 13"):
-        await ac.get_maintenance_schedule("iPhone 13")
+        ac.get_maintenance_schedule("iPhone 13")
 
 
 @pytest.mark.parametrize("bad", ["", "   ", "\t", None, 42])
-async def test_get_maintenance_schedule_rejects_invalid_title(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_maintenance_payload()))
+def test_get_maintenance_schedule_rejects_invalid_title(bad) -> None:
+    ac = _client_with(lambda r: json_response(_maintenance_payload()))
     with pytest.raises(ValueError, match="title"):
-        await ac.get_maintenance_schedule(bad)
+        ac.get_maintenance_schedule(bad)
 
 
 # ---------------------------------------------------------------------------
