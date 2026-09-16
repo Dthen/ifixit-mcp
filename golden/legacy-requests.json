@@ -1,0 +1,126 @@
+[
+  {
+    "tool": "search_guides",
+    "arguments": {
+      "query": "battery replacement & more?"
+    },
+    "method": "GET",
+    "url": "https://www.ifixit.com/api/2.0/suggest/battery%20replacement%20%26%20more%3F?doctypes=guide",
+    "params": [
+      [
+        "doctypes",
+        "guide"
+      ]
+    ],
+    "headers": {
+      "user-agent": "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
+    }
+  },
+  {
+    "tool": "get_guide",
+    "arguments": {
+      "guideid": "1220"
+    },
+    "method": "GET",
+    "url": "https://www.ifixit.com/api/2.0/guides/1220",
+    "params": [],
+    "headers": {
+      "user-agent": "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
+    }
+  },
+  {
+    "tool": "browse_categories",
+    "arguments": {},
+    "method": "GET",
+    "url": "https://www.ifixit.com/api/2.0/categories",
+    "params": [],
+    "headers": {
+      "user-agent": "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
+    }
+  },
+  {
+    "tool": "get_device",
+    "arguments": {
+      "title": "iPhone"
+    },
+    "method": "GET",
+    "url": "https://www.ifixit.com/api/2.0/wikis/CATEGORY/iPhone",
+    "params": [],
+    "headers": {
+      "user-agent": "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
+    }
+  },
+  {
+    "tool": "list_device_guides",
+    "arguments": {
+      "title": "Mac mini"
+    },
+    "method": "GET",
+    "url": "https://www.ifixit.com/api/2.0/wikis/CATEGORY/Mac%20mini",
+    "params": [],
+    "headers": {
+      "user-agent": "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
+    }
+  },
+  {
+    "tool": "get_maintenance_schedule",
+    "arguments": {
+      "title": "iPhone"
+    },
+    "method": "GET",
+    "url": "https://www.ifixit.com/api/2.0/wikis/maintenance/CATEGORY/iPhone",
+    "params": [],
+    "headers": {
+      "user-agent": "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
+    }
+  },
+  {
+    "tool": "get_media",
+    "arguments": {
+      "media_id": "14056"
+    },
+    "method": "GET",
+    "url": "https://www.ifixit.com/api/2.0/media/images/14056",
+    "params": [],
+    "headers": {
+      "user-agent": "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
+    }
+  },
+  {
+    "tool": "get_user",
+    "arguments": {
+      "user_id": "1",
+      "include_guides": "true",
+      "limit": "2"
+    },
+    "method": "GET",
+    "url": "https://www.ifixit.com/api/2.0/users/1",
+    "params": [],
+    "headers": {
+      "user-agent": "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
+    }
+  },
+  {
+    "tool": "get_user",
+    "arguments": {
+      "user_id": "1",
+      "include_guides": "true",
+      "limit": "2"
+    },
+    "method": "GET",
+    "url": "https://www.ifixit.com/api/2.0/users/1/guides?offset=0&limit=2",
+    "params": [
+      [
+        "offset",
+        "0"
+      ],
+      [
+        "limit",
+        "2"
+      ]
+    ],
+    "headers": {
+      "user-agent": "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
+    }
+  }
+]

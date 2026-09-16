@@ -1,0 +1,447 @@
+[
+  {
+    "tool": "search_guides",
+    "arguments": {
+      "query": "battery replacement & more?"
+    },
+    "wire": {
+      "_meta": {
+        "fastmcp": {
+          "wrap_result": true
+        }
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"query\":\"battery replacement & more?\",\"results\":[{\"guideid\":1220,\"title\":\"MacBook Air Battery Replacement — 日本語 café\",\"url\":\"https://www.ifixit.com/Guide/MacBook-Air-Battery/1220\",\"type\":\"replacement\",\"difficulty\":\"Moderate\",\"summary\":\"Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixin\"},{\"dataType\":\"product\",\"id\":5,\"name\":\"iFixit Battery\",\"passThroughKey\":\"non-guide types are untouched\"}]}"
+        }
+      ],
+      "structuredContent": {
+        "result": {
+          "query": "battery replacement & more?",
+          "results": [
+            {
+              "guideid": 1220,
+              "title": "MacBook Air Battery Replacement — 日本語 café",
+              "url": "https://www.ifixit.com/Guide/MacBook-Air-Battery/1220",
+              "type": "replacement",
+              "difficulty": "Moderate",
+              "summary": "Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixing battery Fixin"
+            },
+            {
+              "dataType": "product",
+              "id": 5,
+              "name": "iFixit Battery",
+              "passThroughKey": "non-guide types are untouched"
+            }
+          ]
+        }
+      },
+      "isError": false
+    }
+  },
+  {
+    "tool": "get_guide",
+    "arguments": {
+      "guideid": "1220"
+    },
+    "wire": {
+      "_meta": {
+        "fastmcp": {
+          "wrap_result": true
+        }
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"guideid\":1220,\"title\":\"MacBook Air Battery Replacement — 日本語 café\",\"url\":\"https://www.ifixit.com/Guide/MacBook-Air-Battery/1220\",\"difficulty\":\"Moderate\",\"time_required\":{\"Value\":45,\"unit\":\"min\"},\"introduction_text\":\"Start here café.\",\"conclusion_text\":\"Done — 日本語 test é\",\"parts\":[{\"id\":9,\"title\":\"Battery\"}],\"tools\":[{\"name\":\"Pentalobe P5\"}],\"steps\":[{\"stepid\":1,\"title\":\"Remove screws\"},{\"stepid\":2,\"title\":\"Disconnect the battery connector — do not pierce the cell wrapping café 日本語 and \"},{\"stepid\":3,\"title\":\"Reassemble\"}]}"
+        }
+      ],
+      "structuredContent": {
+        "result": {
+          "guideid": 1220,
+          "title": "MacBook Air Battery Replacement — 日本語 café",
+          "url": "https://www.ifixit.com/Guide/MacBook-Air-Battery/1220",
+          "difficulty": "Moderate",
+          "time_required": {
+            "Value": 45,
+            "unit": "min"
+          },
+          "introduction_text": "Start here café.",
+          "conclusion_text": "Done — 日本語 test é",
+          "parts": [
+            {
+              "id": 9,
+              "title": "Battery"
+            }
+          ],
+          "tools": [
+            {
+              "name": "Pentalobe P5"
+            }
+          ],
+          "steps": [
+            {
+              "stepid": 1,
+              "title": "Remove screws"
+            },
+            {
+              "stepid": 2,
+              "title": "Disconnect the battery connector — do not pierce the cell wrapping café 日本語 and "
+            },
+            {
+              "stepid": 3,
+              "title": "Reassemble"
+            }
+          ]
+        }
+      },
+      "isError": false
+    }
+  },
+  {
+    "tool": "browse_categories",
+    "arguments": {},
+    "wire": {
+      "_meta": {
+        "fastmcp": {
+          "wrap_result": true
+        }
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "[\"Automotive\",\"Computer\",\"Game Console\",\"Home Appliance\",\"Laptop\",\"Mac\",\"Phone\",\"Tablet\"]"
+        }
+      ],
+      "structuredContent": {
+        "result": [
+          "Automotive",
+          "Computer",
+          "Game Console",
+          "Home Appliance",
+          "Laptop",
+          "Mac",
+          "Phone",
+          "Tablet"
+        ]
+      },
+      "isError": false
+    }
+  },
+  {
+    "tool": "get_device",
+    "arguments": {
+      "title": "iPhone"
+    },
+    "wire": {
+      "_meta": {
+        "fastmcp": {
+          "wrap_result": true
+        }
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"title\":\"iPhone\",\"display_title\":\"iPhone\",\"ancestors\":[\"Electronics\"],\"repairability_score\":7,\"summary\":\"Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview c\",\"featured_guides\":[{\"title\":\"Screen Replacement\",\"guideid\":12345,\"url\":\"https://www.ifixit.com/Guide/12345\"}],\"children\":[\"iPhone 12\",\"iPhone 11\"],\"parts_count\":5,\"tools_count\":2}"
+        }
+      ],
+      "structuredContent": {
+        "result": {
+          "title": "iPhone",
+          "display_title": "iPhone",
+          "ancestors": [
+            "Electronics"
+          ],
+          "repairability_score": 7,
+          "summary": "Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview café — Device overview c",
+          "featured_guides": [
+            {
+              "title": "Screen Replacement",
+              "guideid": 12345,
+              "url": "https://www.ifixit.com/Guide/12345"
+            }
+          ],
+          "children": [
+            "iPhone 12",
+            "iPhone 11"
+          ],
+          "parts_count": 5,
+          "tools_count": 2
+        }
+      },
+      "isError": false
+    }
+  },
+  {
+    "tool": "list_device_guides",
+    "arguments": {
+      "title": "Mac mini"
+    },
+    "wire": {
+      "_meta": {
+        "fastmcp": {
+          "wrap_result": true
+        }
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "[{\"guideid\":101,\"title\":\"Replace SSD\",\"url\":\"u101\",\"difficulty\":\"Moderate\"},{\"guideid\":102,\"title\":\"Clean fans\",\"url\":\"u102\"},{\"guideid\":103,\"title\":\"Power Supply Replacement — 日本語\",\"url\":\"u103\",\"difficulty\":\"Difficult\",\"time_required_max\":\"90 min\",\"image_thumbnail\":\"https://cdn/thumb/103.jpg\"}]"
+        }
+      ],
+      "structuredContent": {
+        "result": [
+          {
+            "guideid": 101,
+            "title": "Replace SSD",
+            "url": "u101",
+            "difficulty": "Moderate"
+          },
+          {
+            "guideid": 102,
+            "title": "Clean fans",
+            "url": "u102"
+          },
+          {
+            "guideid": 103,
+            "title": "Power Supply Replacement — 日本語",
+            "url": "u103",
+            "difficulty": "Difficult",
+            "time_required_max": "90 min",
+            "image_thumbnail": "https://cdn/thumb/103.jpg"
+          }
+        ]
+      },
+      "isError": false
+    }
+  },
+  {
+    "tool": "get_maintenance_schedule",
+    "arguments": {
+      "title": "iPhone"
+    },
+    "wire": {
+      "_meta": {
+        "fastmcp": {
+          "wrap_result": true
+        }
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"schedules\":[{\"task\":\"Battery service\",\"status\":\"due\",\"triggers\":[{\"type\":\"battery_health_percent\",\"value\":80}]}],\"inherited_from\":\"iPhone\"}"
+        }
+      ],
+      "structuredContent": {
+        "result": {
+          "schedules": [
+            {
+              "task": "Battery service",
+              "status": "due",
+              "triggers": [
+                {
+                  "type": "battery_health_percent",
+                  "value": 80
+                }
+              ]
+            }
+          ],
+          "inherited_from": "iPhone"
+        }
+      },
+      "isError": false
+    }
+  },
+  {
+    "tool": "get_media",
+    "arguments": {
+      "media_id": "14056"
+    },
+    "wire": {
+      "_meta": {
+        "fastmcp": {
+          "wrap_result": true
+        }
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"image\":{\"id\":14056,\"guid\":\"a1b2c3\",\"mini\":\"https://cdn.ifixit.com/images/14056/mini.jpg\",\"thumbnail\":\"https://cdn.ifixit.com/images/14056/thumb.jpg\",\"original\":\"https://cdn.ifixit.com/images/14056/original.jpg\"}}"
+        }
+      ],
+      "structuredContent": {
+        "result": {
+          "image": {
+            "id": 14056,
+            "guid": "a1b2c3",
+            "mini": "https://cdn.ifixit.com/images/14056/mini.jpg",
+            "thumbnail": "https://cdn.ifixit.com/images/14056/thumb.jpg",
+            "original": "https://cdn.ifixit.com/images/14056/original.jpg"
+          }
+        }
+      },
+      "isError": false
+    }
+  },
+  {
+    "tool": "get_user",
+    "arguments": {
+      "user_id": "1",
+      "include_guides": "true",
+      "limit": "2"
+    },
+    "wire": {
+      "_meta": {
+        "fastmcp": {
+          "wrap_result": true
+        }
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"user\":{\"userid\":1,\"username\":\"kimbo\",\"unique_username\":\"kimbo\",\"reputation\":100,\"join_date\":\"2020-01-02T00:00:00Z\",\"badge_counts\":{\"gold\":1,\"silver\":2,\"bronze\":3},\"teams\":[1,2],\"about_text\":\"Hola café — 日本語 profile text é\"},\"guides\":[{\"guideid\":7,\"title\":\"My first guide\",\"url\":\"u7\"},{\"guideid\":8,\"title\":\"Another guide — Café\"}]}"
+        }
+      ],
+      "structuredContent": {
+        "result": {
+          "user": {
+            "userid": 1,
+            "username": "kimbo",
+            "unique_username": "kimbo",
+            "reputation": 100,
+            "join_date": "2020-01-02T00:00:00Z",
+            "badge_counts": {
+              "gold": 1,
+              "silver": 2,
+              "bronze": 3
+            },
+            "teams": [
+              1,
+              2
+            ],
+            "about_text": "Hola café — 日本語 profile text é"
+          },
+          "guides": [
+            {
+              "guideid": 7,
+              "title": "My first guide",
+              "url": "u7"
+            },
+            {
+              "guideid": 8,
+              "title": "Another guide — Café"
+            }
+          ]
+        }
+      },
+      "isError": false
+    }
+  },
+  {
+    "tool": "get_guide",
+    "arguments": {
+      "guideid": "1220",
+      "detail": "full"
+    },
+    "wire": {
+      "_meta": {
+        "fastmcp": {
+          "wrap_result": true
+        }
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"guideid\":1220,\"title\":\"MacBook Air Battery Replacement — 日本語 café\",\"url\":\"https://www.ifixit.com/Guide/MacBook-Air-Battery/1220\",\"difficulty\":\"Moderate\",\"time_required\":{\"Value\":45,\"unit\":\"min\"},\"revisionid\":42,\"patrol_threshold\":3,\"can_edit\":true,\"comments\":[{\"id\":1}],\"flags\":{\"resolved\":false},\"parts\":[{\"id\":9,\"title\":\"Battery\"}],\"tools\":[{\"name\":\"Pentalobe P5\"}],\"steps\":[{\"stepid\":1,\"title\":\"Remove screws\",\"lines\":[]},{\"stepid\":2,\"title\":\"\",\"lines\":[{\"text\":\"Disconnect the battery connector — do not pierce the cell wrapping café 日本語 and keep this fallback line comfortably over eighty characters to prove the cut\"}]},{\"stepid\":3,\"title\":\"Reassemble\",\"lines\":[]}],\"introduction_text\":\"Start here café.\",\"conclusion_text\":\"Done — 日本語 test é\"}"
+        }
+      ],
+      "structuredContent": {
+        "result": {
+          "guideid": 1220,
+          "title": "MacBook Air Battery Replacement — 日本語 café",
+          "url": "https://www.ifixit.com/Guide/MacBook-Air-Battery/1220",
+          "difficulty": "Moderate",
+          "time_required": {
+            "Value": 45,
+            "unit": "min"
+          },
+          "revisionid": 42,
+          "patrol_threshold": 3,
+          "can_edit": true,
+          "comments": [
+            {
+              "id": 1
+            }
+          ],
+          "flags": {
+            "resolved": false
+          },
+          "parts": [
+            {
+              "id": 9,
+              "title": "Battery"
+            }
+          ],
+          "tools": [
+            {
+              "name": "Pentalobe P5"
+            }
+          ],
+          "steps": [
+            {
+              "stepid": 1,
+              "title": "Remove screws",
+              "lines": []
+            },
+            {
+              "stepid": 2,
+              "title": "",
+              "lines": [
+                {
+                  "text": "Disconnect the battery connector — do not pierce the cell wrapping café 日本語 and keep this fallback line comfortably over eighty characters to prove the cut"
+                }
+              ]
+            },
+            {
+              "stepid": 3,
+              "title": "Reassemble",
+              "lines": []
+            }
+          ],
+          "introduction_text": "Start here café.",
+          "conclusion_text": "Done — 日本語 test é"
+        }
+      },
+      "isError": false
+    }
+  },
+  {
+    "tool": "get_guide",
+    "arguments": {
+      "guideid": "0"
+    },
+    "wire": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Error calling tool 'get_guide': Guide lookup failed: guideid must be a positive integer, got '0'"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "tool": "search_guides",
+    "arguments": {},
+    "wire": {
+      "content": [
+        {
+          "type": "text",
+          "text": "1 validation error for call[search_guides]\nquery\n  Missing required argument [type=missing_argument, input_value={}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing_argument"
+        }
+      ],
+      "isError": true
+    }
+  }
+]
