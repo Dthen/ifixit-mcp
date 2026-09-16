@@ -821,15 +821,15 @@ def test_get_deep_cached_entry_raises_clean_value_error() -> None:
         ac2.get("/deep")
 
 
-async def test_get_guide_full_deep_payload_raises_clean_value_error() -> None:
+def test_get_guide_full_deep_payload_raises_clean_value_error() -> None:
     # The full-guide path (deepcopy + recursive strip) must also stay inside
     # the no-RecursionError contract.
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=_deep_json_body())
+    def handler(request):
+        return FakeResponse(payload=_deep_json_body())
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_guide(1220, detail="full")
+        ac.get_guide(1220, detail="full")
 
 
 @pytest.mark.parametrize("bad_value", ["nan", "-1", "inf"])
@@ -1629,10 +1629,10 @@ def test_rendered_to_text_key_mapping() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_get_guide_summary_keeps_metadata_and_step_titles() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_titled_guide_payload()))
+def test_get_guide_summary_keeps_metadata_and_step_titles() -> None:
+    ac = _client_with(lambda r: json_response(_titled_guide_payload()))
 
-    data = await ac.get_guide(1220)  # detail defaults to "summary"
+    data = ac.get_guide(1220)  # detail defaults to "summary"
 
     assert data["title"] == "iPhone 5c Battery Replacement"
     assert data["difficulty"] == "Moderate"
@@ -1653,12 +1653,12 @@ async def test_get_guide_summary_keeps_metadata_and_step_titles() -> None:
     assert "lines" not in data["steps"][0]
 
 
-async def test_get_guide_summary_empty_step_titles_fall_back_to_line_text() -> None:
+def test_get_guide_summary_empty_step_titles_fall_back_to_line_text() -> None:
     # QA finding: live teardown guides (e.g. 1220) carry EMPTY step titles.
     # Summary mode must fall back to the first non-empty line's plain text.
-    ac = _client_with(lambda r: httpx.Response(200, json=_full_guide_payload()))
+    ac = _client_with(lambda r: json_response(_full_guide_payload()))
 
-    data = await ac.get_guide(1220)
+    data = ac.get_guide(1220)
 
     assert [s["title"] for s in data["steps"]] == [
         "Hold the power button.",
@@ -1668,46 +1668,46 @@ async def test_get_guide_summary_empty_step_titles_fall_back_to_line_text() -> N
     assert data["steps"][0]["stepid"] == 12345
 
 
-async def test_get_guide_summary_title_fallback_truncates_to_80_chars() -> None:
+def test_get_guide_summary_title_fallback_truncates_to_80_chars() -> None:
     payload = _full_guide_payload()
     long_text = "<p>" + "word " * 40 + "</p>"  # ~200 chars of text
     payload["steps"][0]["lines"] = [
         {"lineid": 1, "text_rendered": long_text, "bullet": None, "level": 0}
     ]
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_guide(1220)
+    data = ac.get_guide(1220)
 
     assert len(data["steps"][0]["title"]) == 80
     assert data["steps"][0]["title"] == ("word " * 40).strip()[:80]
 
 
-async def test_get_guide_summary_title_fallback_without_lines_keeps_empty() -> None:
+def test_get_guide_summary_title_fallback_without_lines_keeps_empty() -> None:
     # A step with an empty title AND no usable line text keeps title "" —
     # nothing is fabricated.
     payload = _full_guide_payload()
     payload["steps"].append({"stepid": 99999, "title": "", "lines": []})
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_guide(1220)
+    data = ac.get_guide(1220)
 
     assert data["steps"][-1] == {"stepid": 99999, "title": ""}
 
 
 @pytest.mark.parametrize("steps", [7, 3.5, {"a": 1}, "notalist"])
-async def test_get_guide_summary_non_list_steps_raise_clean_value_error(steps) -> None:
+def test_get_guide_summary_non_list_steps_raise_clean_value_error(steps) -> None:
     # QA Round 3 (LOW): a truthy non-list "steps" value used to leak a bare
     # TypeError (int/float) or silently yield [] (dict/str iterate but every
     # item is filtered out). The client's clean-ValueError contract must hold.
     payload = _titled_guide_payload()
     payload["steps"] = steps
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_guide(1220)
+        ac.get_guide(1220)
 
 
 @pytest.mark.parametrize("steps", [{}, 0, "", False])
-async def test_get_guide_summary_falsy_non_list_steps_raise_clean_value_error(
+def test_get_guide_summary_falsy_non_list_steps_raise_clean_value_error(
     steps,
 ) -> None:
     # QA Round 4 (LOW): "data.get('steps') or []" silently swallowed
@@ -1716,36 +1716,36 @@ async def test_get_guide_summary_falsy_non_list_steps_raise_clean_value_error(
     # raise the clean ValueError.
     payload = _titled_guide_payload()
     payload["steps"] = steps
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_guide(1220)
+        ac.get_guide(1220)
 
 
 @pytest.mark.parametrize("step", ["notadict", 5, ["nested"]])
-async def test_get_guide_summary_non_dict_step_raises_clean_value_error(step) -> None:
+def test_get_guide_summary_non_dict_step_raises_clean_value_error(step) -> None:
     # QA Round 3 (LOW): non-dict step entries used to be silently filtered
     # out; malformed entries must raise instead of silently dropping data.
     payload = _titled_guide_payload()
     payload["steps"] = [{"stepid": 1, "title": "Good"}, step]
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_guide(1220)
+        ac.get_guide(1220)
 
 
 @pytest.mark.parametrize("title", [123, 3.5, ["x"], {"t": 1}])
-async def test_get_guide_summary_non_string_step_title_raises_clean_value_error(
+def test_get_guide_summary_non_string_step_title_raises_clean_value_error(
     title,
 ) -> None:
     # QA Round 3 (LOW): a non-string step title used to leak a bare
     # AttributeError from .strip().
     payload = _titled_guide_payload()
     payload["steps"] = [{"stepid": 1, "title": title}]
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_guide(1220)
+        ac.get_guide(1220)
 
 
-async def test_get_guide_summary_missing_or_null_step_title_still_ok() -> None:
+def test_get_guide_summary_missing_or_null_step_title_still_ok() -> None:
     # Missing/None titles remain valid (they take the line-text fallback) —
     # only non-string, non-None titles are malformed.
     payload = _titled_guide_payload()
@@ -1753,15 +1753,15 @@ async def test_get_guide_summary_missing_or_null_step_title_still_ok() -> None:
         {"stepid": 1, "title": None, "lines": [{"text_rendered": "<p>hi</p>"}]},
         {"stepid": 2},
     ]
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
-    data = await ac.get_guide(1220)
+    ac = _client_with(lambda r: json_response(payload))
+    data = ac.get_guide(1220)
     assert [s["title"] for s in data["steps"]] == ["hi", ""]
 
 
-async def test_get_guide_summary_strips_raw_comment_flags_fields() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_full_guide_payload()))
+def test_get_guide_summary_strips_raw_comment_flags_fields() -> None:
+    ac = _client_with(lambda r: json_response(_full_guide_payload()))
 
-    data = await ac.get_guide(1220)
+    data = ac.get_guide(1220)
 
     assert "introduction_raw" not in data
     assert "conclusion_raw" not in data
@@ -1818,10 +1818,10 @@ def test_get_guide_summary_large_rendered_field_completes_quickly() -> None:
     assert data["introduction_text"] == "<a" * 50000
 
 
-async def test_get_guide_full_keeps_steps_with_text() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_titled_guide_payload()))
+def test_get_guide_full_keeps_steps_with_text() -> None:
+    ac = _client_with(lambda r: json_response(_titled_guide_payload()))
 
-    data = await ac.get_guide(1220, detail="full")
+    data = ac.get_guide(1220, detail="full")
 
     assert len(data["steps"]) == 3
     step = data["steps"][0]
@@ -1874,84 +1874,29 @@ def test_get_guide_full_non_string_rendered_keys_omitted() -> None:
     assert "text" not in line
 
 
-async def test_get_guide_full_max_steps_truncates() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_full_guide_payload()))
+def test_get_guide_full_max_steps_truncates() -> None:
+    ac = _client_with(lambda r: json_response(_full_guide_payload()))
 
-    data = await ac.get_guide(1220, detail="full", max_steps=2)
+    data = ac.get_guide(1220, detail="full", max_steps=2)
 
     assert [s["stepid"] for s in data["steps"]] == [12345, 12346]
 
     # max_steps larger than the step count is harmless.
-    data = await ac.get_guide(1220, detail="full", max_steps=99)
+    data = ac.get_guide(1220, detail="full", max_steps=99)
     assert len(data["steps"]) == 3
 
 
-async def test_full_creator_does_not_corrupt_concurrent_summary_waiter() -> None:
-    # QA Round 4 (MEDIUM): the creator of an in-flight get_guide(full)
-    # mutates the shared task result in place; a concurrent summary waiter
-    # deep-copies that SAME object when it resumes — after the *_rendered
-    # keys were renamed to *_text — so its title fallback found no
-    # text_rendered and every title came back empty. The full projection
-    # must copy before mutating.
-    call_count = 0
 
-    async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        await asyncio.sleep(0.05)  # keep the fetch in-flight
-        return httpx.Response(200, json=_full_guide_payload())
-
-    ac = _client_with(handler)  # cache_ttl defaults to TTL_30MIN
-    full_task = asyncio.create_task(ac.get_guide(1220, detail="full"))
-    await asyncio.sleep(0)  # creator starts the shared fetch
-    summary_task = asyncio.create_task(ac.get_guide(1220, detail="summary"))
-    full, summary = await asyncio.gather(full_task, summary_task)
-
-    assert call_count == 1  # the summary call shared the in-flight fetch
-    assert full["guideid"] == 1220
-    # Empty step titles fall back to the first line's plain text — the
-    # waiter must see the raw payload, not the creator's mutated copy.
-    assert [s["title"] for s in summary["steps"]] == [
-        "Hold the power button.",
-        "Use a Phillips screwdriver.",
-        "Lift it.",
-    ]
-
-
-async def test_full_max_steps_creator_does_not_truncate_waiter() -> None:
-    # QA Round 4 (MEDIUM): a max_steps-truncating full creator used to
-    # truncate the SHARED task result, so a concurrent unrestricted full
-    # waiter silently received the truncated step list.
-    call_count = 0
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        await asyncio.sleep(0.05)
-        return httpx.Response(200, json=_full_guide_payload())
-
-    ac = _client_with(handler)
-    t1 = asyncio.create_task(ac.get_guide(1220, detail="full", max_steps=2))
-    await asyncio.sleep(0)
-    t2 = asyncio.create_task(ac.get_guide(1220, detail="full"))
-    truncated, waiter = await asyncio.gather(t1, t2)
-
-    assert call_count == 1  # one shared fetch for both projections
-    assert [s["stepid"] for s in truncated["steps"]] == [12345, 12346]
-    # The unrestricted waiter must still see all steps.
-    assert [s["stepid"] for s in waiter["steps"]] == [12345, 12346, 12347]
-
-
-async def test_full_projection_does_not_poison_cached_payload() -> None:
+def test_full_projection_does_not_poison_cached_payload() -> None:
     # QA Round 4 regression guard: after get_guide(detail="full") on a
     # cached key, the cache entry must still hold the RAW unmutated
     # payload — a fresh summary get_guide returns correct data.
-    ac = _client_with(lambda r: httpx.Response(200, json=_full_guide_payload()))
+    ac = _client_with(lambda r: json_response(_full_guide_payload()))
 
-    full = await ac.get_guide(1220, detail="full")
+    full = ac.get_guide(1220, detail="full")
     assert full["steps"][0]["lines"][0]["text"] == "Hold the power button."
 
-    summary = await ac.get_guide(1220, detail="summary")
+    summary = ac.get_guide(1220, detail="summary")
     assert [s["title"] for s in summary["steps"]] == [
         "Hold the power button.",
         "Use a Phillips screwdriver.",
@@ -1982,148 +1927,150 @@ def test_strip_raw_and_convert_html_depth_cap_raises_clean_value_error() -> None
 
 
 @pytest.mark.parametrize("bad", [0, -1, 1.5, True])
-async def test_get_guide_rejects_invalid_max_steps(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_full_guide_payload()))
+def test_get_guide_rejects_invalid_max_steps(bad) -> None:
+    ac = _client_with(lambda r: json_response(_full_guide_payload()))
     with pytest.raises(ValueError, match="max_steps"):
-        await ac.get_guide(1220, detail="full", max_steps=bad)
+        ac.get_guide(1220, detail="full", max_steps=bad)
 
 
-async def test_get_guide_accepts_numeric_string_max_steps() -> None:
+def test_get_guide_accepts_numeric_string_max_steps() -> None:
     # QA Round 6 (F1): the tool layer str-types max_steps, so the client
     # must accept numeric strings ("2") and convert them like ints.
-    ac = _client_with(lambda r: httpx.Response(200, json=_full_guide_payload()))
-    data = await ac.get_guide(1220, detail="full", max_steps="2")
+    ac = _client_with(lambda r: json_response(_full_guide_payload()))
+    data = ac.get_guide(1220, detail="full", max_steps="2")
     assert [s["stepid"] for s in data["steps"]] == [12345, 12346]
 
 
-async def test_get_guide_404_raises_specific_message() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"message": "Guide not found"})
+def test_get_guide_404_raises_specific_message() -> None:
+    def handler(request):
+        return json_response({"message": "Guide not found"}, status_code=404)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Guide not found: 999999"):
-        await ac.get_guide(999999)
+        ac.get_guide(999999)
 
 
-async def test_get_guide_400_passes_through_unchanged() -> None:
+def test_get_guide_400_passes_through_unchanged() -> None:
     # Only 404s are translated into the per-guide message; other
     # ValueErrors (e.g. 400 "bad request") must pass through untouched.
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(400, json={"error": True, "message": "bad params"})
+    def handler(request):
+        return json_response({"error": True, "message": "bad params"}, status_code=400)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="bad request"):
-        await ac.get_guide(1220)
+        ac.get_guide(1220)
 
 
 @pytest.mark.parametrize(
     "bad", [0, -5, 1.5, "abc", "12x", "-3", "", "  ", None, True, "²", "³"]
 )
-async def test_get_guide_rejects_invalid_guideid(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_full_guide_payload()))
+def test_get_guide_rejects_invalid_guideid(bad) -> None:
+    ac = _client_with(lambda r: json_response(_full_guide_payload()))
     with pytest.raises(ValueError, match="guideid"):
-        await ac.get_guide(bad)
+        ac.get_guide(bad)
 
 
-async def test_get_guide_accepts_numeric_string_guideid() -> None:
+def test_get_guide_accepts_numeric_string_guideid() -> None:
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        return httpx.Response(200, json=_full_guide_payload())
+    def handler(request):
+        seen["url"] = request.full_url
+        return json_response(_full_guide_payload())
 
     ac = _client_with(handler)
-    data = await ac.get_guide(" 1220 ")
+    data = ac.get_guide(" 1220 ")
     assert data["guideid"] == 1220
     assert seen["url"].endswith("/guides/1220")
 
 
-async def test_get_guide_langid_param_passthrough() -> None:
+def test_get_guide_langid_param_passthrough() -> None:
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=_full_guide_payload())
+    def handler(request):
+        from urllib.parse import parse_qs, urlparse
+        parsed = urlparse(request.full_url)
+        seen["params"] = parse_qs(parsed.query)
+        return json_response(_full_guide_payload())
 
     ac = _client_with(handler)
-    await ac.get_guide(1220, lang="de")
-    assert seen["params"]["langid"] == "de"
+    ac.get_guide(1220, lang="de")
+    assert seen["params"]["langid"] == ["de"]
 
     # No lang -> no langid param at all.
-    await ac.get_guide(1220)
+    ac.get_guide(1220)
     assert "langid" not in seen["params"]
 
 
-async def test_get_guide_cached_second_call_no_network() -> None:
+def test_get_guide_cached_second_call_no_network() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_full_guide_payload())
+        return json_response(_full_guide_payload())
 
     ac = _client_with(handler)
-    first = await ac.get_guide(1220)
-    second = await ac.get_guide(1220)
+    first = ac.get_guide(1220)
+    second = ac.get_guide(1220)
     assert first == second
     assert call_count == 1  # TTL_30MIN cache served the second call
 
     # Summary and full share the same raw cache entry.
-    await ac.get_guide(1220, detail="full")
+    ac.get_guide(1220, detail="full")
     assert call_count == 1
 
 
-async def test_get_guide_rejects_invalid_detail() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_full_guide_payload()))
+def test_get_guide_rejects_invalid_detail() -> None:
+    ac = _client_with(lambda r: json_response(_full_guide_payload()))
     with pytest.raises(ValueError, match="detail"):
-        await ac.get_guide(1220, detail="everything")
+        ac.get_guide(1220, detail="everything")
 
 
-async def test_get_guide_rejects_top_level_list_in_summary_mode() -> None:
+def test_get_guide_rejects_top_level_list_in_summary_mode() -> None:
     # QA Round 5 (R5-1): a 200 with a top-level LIST used to raise a bare
     # AttributeError ("'list' object has no attribute 'items'") in summary
     # mode. It must surface as the clean family ValueError.
-    ac = _client_with(lambda r: httpx.Response(200, json=[{"guideid": 1}]))
+    ac = _client_with(lambda r: json_response([{"guideid": 1}]))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_guide(1220)
+        ac.get_guide(1220)
 
 
-async def test_get_guide_rejects_top_level_list_in_full_mode() -> None:
+def test_get_guide_rejects_top_level_list_in_full_mode() -> None:
     # Same malformed payload in full mode: previously the list was silently
     # returned as a "successful" guide (wrong-shape success). Must be the
     # clean family ValueError too.
-    ac = _client_with(lambda r: httpx.Response(200, json=[{"guideid": 1}]))
+    ac = _client_with(lambda r: json_response([{"guideid": 1}]))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_guide(1220, detail="full")
+        ac.get_guide(1220, detail="full")
 
 
-async def test_get_guide_rejects_overlong_numeric_string_cleanly() -> None:
+def test_get_guide_rejects_overlong_numeric_string_cleanly() -> None:
     # QA Round 5 (R5-3b): int() on a 5000-digit numeric string raises
     # Python 3.11's ValueError("Exceeds the limit (4300 digits)..."); that
     # raw error must be translated into the clean family message.
-    ac = _client_with(lambda r: httpx.Response(200, json=_full_guide_payload()))
+    ac = _client_with(lambda r: json_response(_full_guide_payload()))
     with pytest.raises(ValueError) as exc_info:
-        await ac.get_guide("5" * 5000)
+        ac.get_guide("5" * 5000)
     message = str(exc_info.value)
     assert "guideid must be a positive integer" in message
     assert "Exceeds the limit" not in message
     assert "Traceback" not in message
 
 
-async def test_get_guide_rejects_overlong_lang() -> None:
+def test_get_guide_rejects_overlong_lang() -> None:
     # QA Round 14 (F14-2): get_guide's lang was the one uncapped string
     # param — "L"*100001 hit httpx's InvalidURL ("URL component 'query'
     # too long") AFTER unbounded pre-URL work, and the bare InvalidURL
     # escaped the tool except-family (it is not an httpx.HTTPError). The
     # cap must fire first: clean ValueError naming lang, no network IO.
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         raise AssertionError("no network call for an overlong lang")
 
     ac = _client_with(handler)
     with pytest.raises(
         ValueError, match="lang exceeds maximum length of 100000 characters"
     ):
-        await ac.get_guide(1220, lang="L" * 100_001)
+        ac.get_guide(1220, lang="L" * 100_001)
 
 
 async def test_get_user_rejects_overlong_numeric_string_cleanly() -> None:
