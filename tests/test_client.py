@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+import http.client
+import urllib.error
 from typing import Any
 
 import pytest
@@ -268,6 +270,169 @@ def test_clear_cache_empties_everything() -> None:
 # ---------------------------------------------------------------------------
 # Rate limiter tests
 # ---------------------------------------------------------------------------
+
+
+def _install_rate_clock(monkeypatch) -> tuple[list, list]:
+    """Install a monotonic fake clock + a _sleep recorder.
+
+    Returns ``(now_cell, delays)`` — the shared monotonic counter and the
+    list that ``_sleep`` appends to. The fake clock is jumpless and
+    strictly increasing per advance; the sleep recorder makes the
+    rate-limiter interval semantics verifiable with zero real waits
+    (duty #6 — no artificial sleeps). Starts at a large value so the
+    first call's ``elapsed = monotonic() - 0.0`` already exceeds the
+    interval and the sleep branch is skipped — matching real monotonic
+    behavior.
+    """
+    now = [1e9]
+    delays: list[float] = []
+    monkeypatch.setattr(client_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(client_module, "_sleep", lambda d: delays.append(d))
+    return now, delays
+
+
+def test_first_call_is_immediate() -> None:
+    # The very first call must not wait at all: _last_request_time starts
+    # at 0.0, so elapsed (monotonic - 0.0) always >= min_interval and the
+    # sleep branch is skipped. A fake clock is unnecessary here.
+    ac = IfixitClient(min_request_interval=0.5)
+    assert ac._last_request_time == 0.0
+
+
+def test_second_call_within_interval_is_delayed(monkeypatch) -> None:
+    # R-1 prelude: the second call within the interval must sleep the
+    # deficit (min_interval - elapsed). Fake clock + _sleep recorder give
+    # a jumpless, deterministic interval math check — the same intent as
+    # the legacy async test_second_call_within_interval_is_delayed, now
+    # sync (the Lock construct deleted — single-caller interval math
+    # is provably unchanged).
+    now, delays = _install_rate_clock(monkeypatch)
+    ac = IfixitClient(min_request_interval=0.5)
+
+    ac._wait_for_rate_limit()
+    assert delays == []  # first call: elapsed = 1e9 - 0.0 > 0.5
+
+    now[0] += 0.1  # 0.1s elapsed, 0.4s deficit
+    ac._wait_for_rate_limit()
+    assert delays[0] == pytest.approx(0.4, abs=1e-6)
+
+
+def test_rate_limit_interval_sequential(monkeypatch) -> None:
+    # R-1: sequential requests respect the min_request_interval. A
+    # monotonic fake clock (jumpless) + _sleep recorder assert that the
+    # second request slept ~interval seconds. The interval SEMANTICS
+    # survive the Lock deletion (duty #6); the lock construct is
+    # provably gone — _wait_for_rate_limit has no Lock acquisition.
+    now, delays = _install_rate_clock(monkeypatch)
+    ac = IfixitClient(min_request_interval=0.5)
+
+    call_count = 0
+
+    def handler(request):
+        nonlocal call_count
+        call_count += 1
+        return json_response({"ok": True, "n": call_count})
+
+    monkeypatch.setattr(client_module, "_urlopen", make_urlopen(handler))
+
+    ac._request("GET", f"{BASE_URL}/x")
+    assert call_count == 1
+    assert delays == []  # first: no wait
+
+    now[0] += 0.1  # 0.1s elapsed -> 0.4s deficit
+    ac._request("GET", f"{BASE_URL}/x")
+    assert call_count == 2
+    assert delays[0] == pytest.approx(0.4, abs=1e-6)
+
+
+def test_sequential_gets_do_not_coalesce() -> None:
+    # R-2: with cache_ttl=0 every get() is an uncached call, so the
+    # upstream handler must be invoked exactly twice. This documents D5
+    # — the server's serialized stdio loop makes request coalescing
+    # moot (one caller at a time, one in-flight request); we test the
+    # honest replacement, NOT a zombie revival of the legacy asyncio
+    # in-flight-dedup construct. The recorder must show TWO distinct
+    # upstream calls, proving no coalescing has crept back in.
+    call_count = 0
+
+    def handler(request):
+        nonlocal call_count
+        call_count += 1
+        return json_response({"ok": True, "n": call_count})
+
+    ac = _client_with(handler)
+    ac.get("/guides/1220", cache_ttl=0)
+    ac.get("/guides/1220", cache_ttl=0)
+    assert call_count == 2
+
+
+def test_client_has_no_async_surface() -> None:
+    # R-3: the client is fully sync — the migration stripped every
+    # async construct (D5). inspect over the class members must find no
+    # coroutine functions, no async context-manager protocol
+    # (__aenter__/__aexit__), no aclose, and no _in_flight marker (the
+    # legacy asyncio stampede-dedup dict). An async surface would
+    # reintroduce the concurrency model the serialized loop made
+    # unnecessary.
+    import inspect
+
+    members = dict(inspect.getmembers(IfixitClient))
+    coros = [
+        name
+        for name, obj in members.items()
+        if inspect.iscoroutinefunction(obj)
+    ]
+    assert coros == [], f"unexpected coroutine functions: {coros}"
+    for forbidden in ("__aenter__", "__aexit__", "aclose"):
+        assert forbidden not in members, f"{forbidden} present"
+    ac = IfixitClient(min_request_interval=0)
+    assert getattr(ac, "_in_flight", None) is None
+
+
+def test_read_timeout_maps_to_friendly_error(monkeypatch) -> None:
+    # R1 REQUIRED: a socket read timeout (TimeoutError) must be caught
+    # at the _request seam and converted to a urllib.error.URLError
+    # with the cause chained — NOT let escape as a bare TimeoutError
+    # (which would bypass the handlers' catch tuples to -32603/crash).
+    # At client level, get() must propagate the URLError. The tool-level
+    # friendly-string assert lives in R-9/T23 wire-side.
+    def fake_urlopen(req, timeout=None):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(client_module, "_urlopen", fake_urlopen)
+    ac = _client_with(lambda r: json_response({}))
+    # Point _request at the patched module seam via a normal client.
+    ac = IfixitClient(min_request_interval=0)
+
+    with pytest.raises(urllib.error.URLError) as excinfo:
+        ac._request("GET", f"{BASE_URL}/x")
+    assert isinstance(excinfo.value.__cause__, TimeoutError)
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: http.client.HTTPException("connection broken"),
+        lambda: ConnectionResetError("reset by peer"),
+    ],
+)
+def test_httpexception_and_connectionreset_convert(
+    exc_factory, monkeypatch
+) -> None:
+    # R-5: the catch tuple beyond REFERENCE §5's pair. py3.11
+    # http.client.HTTPException and ConnectionResetError are NOT URLError
+    # subclasses, so without the explicit tuple they would leak past the
+    # handlers' catch to -32603/crash. Both must become URLError with
+    # cause chained (the §5 note in client.py). Fleet-lesson tuple.
+    def fake_urlopen(req, timeout=None):
+        raise exc_factory()
+
+    monkeypatch.setattr(client_module, "_urlopen", fake_urlopen)
+    ac = IfixitClient(min_request_interval=0)
+
+    with pytest.raises(urllib.error.URLError) as excinfo:
+        ac._request("GET", f"{BASE_URL}/x")
+    assert excinfo.value.__cause__ is not None
 
 
 
