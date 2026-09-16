@@ -130,3 +130,17 @@ Documented wire/behavior changes from the legacy fastmcp server, newest last.
   (`_coerce_string`/`_empty_to_none`/`_empty_to_default`/
   `_parse_include_guides`) are unchanged byte-for-byte from the tag; they
   now run from the PARAM_SPECS table inside `handle_call`.
+- **T10 — era suite GREEN checkpoint (2026-09-16).** `tests/test_stateless_era.py`
+  is **18/18 green** under $PYH against the stdlib server at commit 1830644 (T09);
+  era #6 `test_tools_list_golden_byte_identity` passes with the D4 freeze live
+  (golden `strip(outputSchema)` projection byte-identical on name/description/
+  inputSchema for all 8 tools, no `outputSchema` in the new listing). The
+  combined era + golden-freeze run is fully green (18 era + 4 golden_frozen;
+  the T10 card's "19" predated golden_frozen's 4-test split — all pass).
+  No src or test edits were required at this checkpoint — the flip happened
+  inside T09's validation rewiring; this commit is notes-only, recorded honestly.
+  Legacy test files remain RED per the ledger — no premature porting:
+  test_client 307 failed / test_tools 91 failed / test_server 13 failed + 2
+  errors (ledger floor 382+115+19 retained/adapted units awaiting T11–T24;
+  pass-throughs today are the salvage survivors listed per family in
+  DELETE-REPLACE-LEDGER.md).
