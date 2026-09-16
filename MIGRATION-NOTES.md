@@ -257,6 +257,115 @@ Documented wire/behavior changes from the legacy fastmcp server, newest last.
   pass-throughs today are the salvage survivors listed per family in
   DELETE-REPLACE-LEDGER.md).
 
+## T28 — scratch probe gate PASS: auto + stateless, ✓ Connected + ✓ Tools discovered: 8 via v2 venv (2026-09-16)
+
+Live acceptance gate (REFERENCE §7 recipe) run against the migrated server in
+the v2 venv. Both probes exited 0. Scratch HERMES_HOME used for both runs —
+real `~/.hermes/config.yaml` untouched (mtime 2026-09-16 14:50:47, verified
+before and after via stat).
+
+Gate script (verbatim, minus the final rm step which single-query mode blocks):
+```
+SCR=$(mktemp -d); mkdir -p $SCR/auto $SCR/stateless
+printf 'mcp_servers:\n  ifixit:\n    command: /mnt/HC_Volume_105667182/kimbo/mcp-venvs/ifixit-mcp-v2/bin/python3\n    args: [-m, ifixit_mcp.server]\n' > $SCR/auto/config.yaml
+printf 'mcp_servers:\n  ifixit:\n    protocol: stateless\n    command: /mnt/HC_Volume_105667182/kimbo/mcp-venvs/ifixit-mcp-v2/bin/python3\n    args: [-m, ifixit_mcp.server]\n' > $SCR/stateless/config.yaml
+HERMES_HOME=$SCR/auto      timeout 120 hermes mcp test ifixit > /tmp/probe_auto.txt 2>&1
+HERMES_HOME=$SCR/stateless timeout 120 hermes mcp test ifixit > /tmp/probe_stateless.txt 2>&1
+```
+
+### Raw stdout — auto probe (2026-09-16T20:10:00Z, exit=0)
+
+```
+  Testing 'ifixit'...
+  Transport: stdio → /mnt/HC_Volume_105667182/kimbo/mcp-venvs/ifixit-mcp-v2/bin/python3
+  Auth: none
+  ✓ Connected (1756ms)
+  ✓ Tools discovered: 8
+
+    search_guides                        Search iFixit's catalog for repair guides (and other co...
+    get_guide                            Fetch a repair guide by id.
+
+With detail="summary" (def...
+    browse_categories                    Browse iFixit's device category tree.
+
+With no path, re...
+    get_device                           Get a compact overview of a device wiki page.
+
+Returns ...
+    list_device_guides                   List the repair guides available for a device.
+
+Returns...
+    get_maintenance_schedule             Get a device's maintenance schedule.
+
+Returns {"schedul...
+    get_media                            Resolve a media object's CDN URLs by id.
+
+Returns the A...
+    get_user                             Fetch an iFixit contributor profile.
+
+Returns the user'...
+```
+
+### Raw stdout — stateless probe (2026-09-16T20:11:15Z, exit=0)
+
+```
+  Testing 'ifixit'...
+  Transport: stdio → /mnt/HC_Volume_105667182/kimbo/mcp-venvs/ifixit-mcp-v2/bin/python3
+  Auth: none
+  ✓ Connected (1794ms)
+  ✓ Tools discovered: 8
+
+    search_guides                        Search iFixit's catalog for repair guides (and other co...
+    get_guide                            Fetch a repair guide by id.
+
+With detail="summary" (def...
+    browse_categories                    Browse iFixit's device category tree.
+
+With no path, re...
+    get_device                           Get a compact overview of a device wiki page.
+
+Returns ...
+    list_device_guides                   List the repair guides available for a device.
+
+Returns...
+    get_maintenance_schedule             Get a device's maintenance schedule.
+
+Returns {"schedul...
+    get_media                            Resolve a media object's CDN URLs by id.
+
+Returns the A...
+    get_user                             Fetch an iFixit contributor profile.
+
+Returns the user'...
+```
+
+### PASS verification
+
+```
+$ grep -c '✓ Connected' /tmp/probe_auto.txt /tmp/probe_stateless.txt
+/tmp/probe_auto.txt:1
+/tmp/probe_stateless.txt:1
+$ grep -c '✓ Tools discovered: 8' /tmp/probe_auto.txt /tmp/probe_stateless.txt
+/tmp/probe_auto.txt:1
+/tmp/probe_stateless.txt:1
+```
+
+Both counts == 1 each. ✓ Connected + ✓ Tools discovered: 8 confirmed on stdout
+for BOTH probes. Exit code never cited (always 0 even on failure — verified
+2026-09-14). `~/.hermes/config.yaml` mtime unchanged (2026-09-16 14:50:47). Scratch
+HERMES_HOME configs written under `$SCR` (mktemp dir); real config untouched, old
+venv untouched. No functional edits. Scratch dir `/tmp/tmp.qGsf3CSG2s` left in
+place (single-query mode blocked /tmp cleanup; `rm -rf /tmp/tmp.qGsf3CSG2s`
+manually — it contains only two ~150-byte probe config.yaml files, no secrets).
+
+Optional tools/call exercise: NOT run — `hermes mcp test --help` shows the CLI
+takes only a server name (no tool/call arguments); the era suite covers calls
+(T04/T11-era stateless wire tests). Not faked, per recipe.
+
+Cross-ref (fix-round-2): the fresh-clone PYTHONPATH gate lives in T29 step 4 (the
+final battery) — this T28 probes the installed $PY2 editable tree; that split is
+kept honest.
+
 ## Ledger reconciliation (T21 — client suite green-state + deleted-construct absence verified)
 
 `2026-09-16` at commit `fba53f2` (T20 landed). All commands run with `$PYH`
