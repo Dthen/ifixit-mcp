@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from conftest import json_response, make_mock_client, make_urlopen
+from conftest import FakeResponse, json_response, make_mock_client, make_urlopen
 from ifixit_mcp import client as client_module
 from ifixit_mcp.client import (
     BASE_URL,
@@ -202,19 +202,19 @@ def test_cache_key_path_cannot_collide_with_serialized_params() -> None:
     assert ac._cache_key("/p", []) == "get:/p:[]"
 
 
-async def test_get_distinguishes_colliding_param_shapes() -> None:
+def test_get_distinguishes_colliding_param_shapes() -> None:
     # QA Round 3 (LOW) regression: params [("a","x,b=y")] and
     # [("a","x"),("b","y")] used to collide on one cache entry, so the
     # second request was served the first's cached response.
     seen: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(str(request.url))
-        return httpx.Response(200, json={"ok": True})
+    def handler(request):
+        seen.append(request.full_url)
+        return json_response({"ok": True})
 
     ac = _client_with(handler)
-    await ac.get("/p", params=[("a", "x,b=y")])
-    await ac.get("/p", params=[("a", "x"), ("b", "y")])
+    ac.get("/p", params=[("a", "x,b=y")])
+    ac.get("/p", params=[("a", "x"), ("b", "y")])
     assert len(seen) == 2  # two distinct upstream requests
     assert len(ac._cache) == 2  # two distinct cache entries
 
@@ -608,24 +608,24 @@ async def test_non_429_error_not_retried() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_get_returns_parsed_json() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"guideid": 1220, "title": "Test Guide"})
+def test_get_returns_parsed_json() -> None:
+    def handler(request):
+        return json_response({"guideid": 1220, "title": "Test Guide"})
 
     ac = _client_with(handler)
-    data = await ac.get("/guides/1220")
+    data = ac.get("/guides/1220")
     assert data == {"guideid": 1220, "title": "Test Guide"}
 
 
-async def test_get_builds_url_and_sends_params() -> None:
+def test_get_builds_url_and_sends_params() -> None:
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        return httpx.Response(200, json={"ok": True})
+    def handler(request):
+        seen["url"] = request.full_url
+        return json_response({"ok": True})
 
     ac = _client_with(handler)
-    await ac.get("/guides", params={"limit": 20, "offset": 0})
+    ac.get("/guides", params={"limit": 20, "offset": 0})
     assert seen["url"].startswith(f"{BASE_URL}/guides")
     assert "limit=20" in seen["url"]
     assert "offset=0" in seen["url"]
@@ -649,16 +649,16 @@ async def test_get_caches_by_path_and_params() -> None:
     assert call_count == 2
 
 
-async def test_get_returns_deep_copy() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"items": [1, 2], "nested": {"a": 1}})
+def test_get_returns_deep_copy() -> None:
+    def handler(request):
+        return json_response({"items": [1, 2], "nested": {"a": 1}})
 
     ac = _client_with(handler)
-    first = await ac.get("/guides/1220")
+    first = ac.get("/guides/1220")
     first["items"].append(999)
     first["nested"]["a"] = 42
 
-    second = await ac.get("/guides/1220")  # served from cache
+    second = ac.get("/guides/1220")  # served from cache
     assert second == {"items": [1, 2], "nested": {"a": 1}}
 
 
@@ -676,12 +676,12 @@ async def test_get_ttl_zero_bypasses_cache() -> None:
     assert call_count == 2
 
 
-async def test_get_rejects_path_without_leading_slash() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json={}))
+def test_get_rejects_path_without_leading_slash() -> None:
+    ac = _client_with(lambda r: json_response({}))
     with pytest.raises(ValueError, match="must start with '/'"):
-        await ac.get("guides/1220")
+        ac.get("guides/1220")
     with pytest.raises(ValueError, match="must start with '/'"):
-        await ac.get("")
+        ac.get("")
 
 
 async def test_get_ttl_zero_does_not_write_cache() -> None:
@@ -719,31 +719,31 @@ async def test_ttl_zero_call_does_not_evict_or_consume_cache_slots() -> None:
     "bad_body",
     [b'"just a string"', b"42", b"3.14", b"true", b"null"],
 )
-async def test_get_rejects_non_dict_non_list_json(bad_body) -> None:
+def test_get_rejects_non_dict_non_list_json(bad_body) -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, content=bad_body)
+        return FakeResponse(payload=bad_body)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get("/weird")
+        ac.get("/weird")
     # The bad payload must never be cached.
     assert len(ac._cache) == 0
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get("/weird")
+        ac.get("/weird")
     assert call_count == 2  # both calls hit the network
 
 
-async def test_get_accepts_top_level_list_json() -> None:
+def test_get_accepts_top_level_list_json() -> None:
     # /users/{id}/guides and /teams return top-level arrays.
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[{"guideid": 1}, {"guideid": 2}])
+    def handler(request):
+        return json_response([{"guideid": 1}, {"guideid": 2}])
 
     ac = _client_with(handler)
-    data = await ac.get("/user/1/guides")
+    data = ac.get("/user/1/guides")
     assert data == [{"guideid": 1}, {"guideid": 2}]
     assert len(ac._cache) == 1
 
@@ -767,20 +767,20 @@ async def test_get_deep_nested_json_raises_clean_value_error_uncached() -> None:
     assert len(ac._in_flight) == 0  # marker cleared
 
 
-async def test_get_200_with_non_json_body_raises_clean_value_error() -> None:
+def test_get_200_with_non_json_body_raises_clean_value_error() -> None:
     # QA Round 12 (F12-6): a 200 with a non-JSON body (e.g. an HTML error
     # page or an empty body) used to surface the raw JSONDecodeError as
     # "Guide lookup failed: Expecting value: line 1 column 1 (char 0)".
     # resp.json() failures must map to the clean "Unexpected API response
     # format" ValueError, and nothing may enter the cache.
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200, content=b"<html><body>gateway error</body></html>"
+    def handler(request):
+        return FakeResponse(
+            payload=b"<html><body>gateway error</body></html>"
         )
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get("/guides/1220")
+        ac.get("/guides/1220")
     assert len(ac._cache) == 0
 
 
