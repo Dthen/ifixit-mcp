@@ -1,8 +1,7 @@
-"""Async HTTP client for the iFixit API 2.0 with caching and rate limiting."""
+"""HTTP client for the iFixit API 2.0 with caching and rate limiting."""
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import html
 import json
@@ -329,28 +328,8 @@ def _rendered_to_text_key(key: str) -> str:
     return stem if stem == "text" else f"{stem}_text"
 
 
-def _consume_task_exception(task: asyncio.Task) -> None:
-    """Retrieve a finished fetch task's exception, if any (QA Round 4).
-
-    Done-callback registered on every in-flight fetch task so its
-    exception is always consumed once it finishes: when a creator is
-    cancelled mid-flight and the shielded fetch then fails with no
-    waiters left, nobody awaits the task — without this, asyncio logs
-    "Task exception was never retrieved" at task destruction. Retrieving
-    via ``exception()`` suppresses that warning while leaving the
-    exception retrievable for any waiter that does await the task (they
-    still see the real exception).
-    """
-    if task.cancelled():
-        return
-    try:
-        task.exception()
-    except Exception:  # pragma: no cover - defensive; see add_done_callback
-        pass
-
-
 class IfixitClient:
-    """Async client for the iFixit API 2.0.
+    """HTTP client for the iFixit API 2.0.
 
     Features:
     - Descriptive User-Agent on every request.
@@ -367,38 +346,21 @@ class IfixitClient:
         min_request_interval: float = DEFAULT_MIN_INTERVAL,
         max_retries: int = DEFAULT_MAX_RETRIES,
         backoff_base: float = DEFAULT_BACKOFF_BASE,
-        client: httpx.AsyncClient | None = None,
     ) -> None:
-        self._client = client or httpx.AsyncClient(
+        # Transitional transport (T05): sync httpx.Client with the same
+        # posture as the legacy async client. Removed entirely in T06,
+        # which swaps to the urllib seam; process exit releases the
+        # connection, so no explicit close surface is re-added.
+        self._client = httpx.Client(
             headers={"User-Agent": user_agent},
             follow_redirects=True,
             timeout=30.0,
         )
-        self._owns_client = client is None
         self._min_interval = min_request_interval
         self._max_retries = max_retries
         self._backoff_base = backoff_base
         self._last_request_time: float = 0.0
-        # Serializes the rate-limit check/sleep so concurrent callers cannot
-        # all pass the check and fire together (single event loop, but the
-        # check spans an await, so it needs an explicit lock).
-        self._rate_lock = asyncio.Lock()
         self._cache: dict[str, tuple[float, Any]] = {}
-        # Per-key in-flight requests: while a fetch for a key is running,
-        # concurrent callers await the same task instead of stampeding the
-        # upstream API. Entries are removed by the task when it finishes
-        # (success or failure), so a failed fetch can be retried.
-        self._in_flight: dict[str, asyncio.Task] = {}
-
-    async def __aenter__(self) -> "IfixitClient":
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        await self.aclose()
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
 
     def clear_cache(self) -> None:
         self._cache.clear()
@@ -455,20 +417,19 @@ class IfixitClient:
 
     # -- Rate limiting -------------------------------------------------------
 
-    async def _wait_for_rate_limit(self) -> None:
-        # The lock is held across the sleep so concurrent callers serialize:
-        # each one observes the previous caller's timestamp and waits its
-        # turn, instead of all passing the check and firing together.
-        async with self._rate_lock:
-            now = time.monotonic()
-            elapsed = now - self._last_request_time
-            if elapsed < self._min_interval:
-                await asyncio.sleep(self._min_interval - elapsed)
-            self._last_request_time = time.monotonic()
+    def _wait_for_rate_limit(self) -> None:
+        # No lock: the server answers one request at a time (serialized
+        # stdio loop, PLAN D5), so requests reach here sequentially and a
+        # plain monotonic check + sleep preserves the interval semantics.
+        now = time.monotonic()
+        elapsed = now - self._last_request_time
+        if elapsed < self._min_interval:
+            time.sleep(self._min_interval - elapsed)
+        self._last_request_time = time.monotonic()
 
     # -- Core request with retry ---------------------------------------------
 
-    async def _request(
+    def _request(
         self,
         method: str,
         url: str,
@@ -482,8 +443,8 @@ class IfixitClient:
         Raises httpx.HTTPStatusError after max_retries exhausted.
         """
         for attempt in range(self._max_retries + 1):
-            await self._wait_for_rate_limit()
-            response = await self._client.request(
+            self._wait_for_rate_limit()
+            response = self._client.request(
                 method, url, params=params, headers=headers
             )
             if response.status_code == 429:
@@ -501,7 +462,7 @@ class IfixitClient:
                     except ValueError:
                         parsed = float("nan")
                     # Reject non-finite/negative Retry-After values (e.g.
-                    # "nan", "-1") — asyncio.sleep would raise on them.
+                    # "nan", "-1") — time.sleep would raise on them.
                     if math.isfinite(parsed) and parsed >= 0:
                         delay = parsed
                 if delay is None:
@@ -513,7 +474,7 @@ class IfixitClient:
                 # path's ceiling; a server asking for more is retried
                 # after the cap. Invalid/non-finite headers still fall
                 # back to the exponential backoff above.
-                await asyncio.sleep(min(delay, MAX_RETRY_AFTER))
+                time.sleep(min(delay, MAX_RETRY_AFTER))
                 continue
             return response
 
@@ -546,7 +507,7 @@ class IfixitClient:
 
     # -- Core GET wrapper -------------------------------------------------------
 
-    async def get(
+    def get(
         self,
         path: str,
         params: dict[str, Any] | list[tuple[str, Any]] | None = None,
@@ -559,10 +520,6 @@ class IfixitClient:
         subclass) for 404, and httpx.HTTPStatusError for other non-2xx
         responses. A pathologically nested response body raises a clean
         ValueError("Unexpected API response format"), never a RecursionError.
-
-        Concurrent callers for the same key share one in-flight request
-        (cache stampede dedup): while a fetch is running, later callers
-        await the same task instead of firing their own upstream request.
         """
         if not path or not path.startswith("/"):
             raise ValueError("path must start with '/'")
@@ -572,95 +529,17 @@ class IfixitClient:
         if cached is not None:
             return cached
 
-        in_flight = self._in_flight.get(cache_key)
-        if in_flight is not None:
-            # Another caller is already fetching this resource — share the
-            # in-flight request. The task's result object is shared, so hand
-            # each waiter its own deep copy (matches the cache-hit contract:
-            # callers own the returned object exclusively).
-            #
-            # The shared task is awaited through asyncio.shield so a
-            # waiter's own cancellation never cancels the fetch for the
-            # other callers (QA Round 3: one cancelled waiter used to kill
-            # the shared request — and every other waiter — with
-            # CancelledError).
-            try:
-                result = await asyncio.shield(in_flight)
-            except asyncio.CancelledError:
-                # This waiter was cancelled; the shielded fetch keeps
-                # running for the other waiters. Re-raise.
-                raise
-            try:
-                return copy.deepcopy(result)
-            except RecursionError as exc:
-                # The shared result is pathologically nested — the JSON
-                # parser accepted it but deepcopy overflows. Surface the
-                # same clean error as the other guarded copy paths instead
-                # of leaking a RecursionError to waiters.
-                raise ValueError("Unexpected API response format") from exc
+        return self._fetch_and_cache(cache_key, path, params, cache_ttl)
 
-        task = asyncio.create_task(
-            self._run_fetch_and_cache(cache_key, path, params, cache_ttl)
-        )
-        # No await between the marker check and this assignment, so two
-        # concurrent callers cannot both create a task for the same key.
-        self._in_flight[cache_key] = task
-        # Always consume the fetch task's exception once it finishes:
-        # when a creator is cancelled mid-flight and the shielded fetch
-        # then fails with no waiters left, nobody awaits the task and
-        # asyncio would log "Task exception was never retrieved" at task
-        # destruction. Retrieving via exception() suppresses that warning
-        # while leaving the exception retrievable for anyone who does
-        # await the task (QA Round 4).
-        task.add_done_callback(_consume_task_exception)
-        try:
-            # Shielded for the same reason as the waiter path: if this
-            # creator is cancelled, the fetch must keep running for the
-            # waiters (the wrapper below pops the marker when it finishes).
-            return await asyncio.shield(task)
-        finally:
-            # Creator-side marker guard: a task cancelled before its first
-            # step never executes its own body (finally included), so the
-            # marker would otherwise stay poisoned with a done+cancelled
-            # task and every later get() on this key would raise
-            # CancelledError forever. Only pop when this task is still the
-            # registered marker AND finished; a mid-flight fetch keeps its
-            # marker so subsequent callers join it instead of stampeding.
-            if self._in_flight.get(cache_key) is task and task.done():
-                self._in_flight.pop(cache_key, None)
-
-    async def _run_fetch_and_cache(
+    def _fetch_and_cache(
         self,
         cache_key: str,
         path: str,
         params: dict[str, Any] | list[tuple[str, Any]] | None,
         cache_ttl: int,
     ) -> Any:
-        """Run one fetch while owning its in-flight marker.
-
-        Pops the marker on success, failure, or cancellation — the cleanup
-        that runs whenever the task body actually executes (the one case
-        it cannot cover — a task cancelled before its first step — is
-        handled by the creator-side guard in get()).
-        """
-        try:
-            return await self._fetch_and_cache(cache_key, path, params, cache_ttl)
-        finally:
-            self._in_flight.pop(cache_key, None)
-
-    async def _fetch_and_cache(
-        self,
-        cache_key: str,
-        path: str,
-        params: dict[str, Any] | list[tuple[str, Any]] | None,
-        cache_ttl: int,
-    ) -> Any:
-        """Perform the actual GET and store the result.
-
-        The in-flight marker is owned by the caller (_run_fetch_and_cache),
-        which pops it on success, failure, or cancellation.
-        """
-        resp = await self._request("GET", f"{BASE_URL}{path}", params=params)
+        """Perform the GET and store the result."""
+        resp = self._request("GET", f"{BASE_URL}{path}", params=params)
         self._handle_response(resp)
         try:
             data = resp.json()
@@ -685,8 +564,7 @@ class IfixitClient:
                 # must not leak RecursionError to callers.
                 raise ValueError("Unexpected API response format") from exc
         # Safe to return the local object directly: _set_cached deep-copies
-        # on write, so the creator of this task owns this instance
-        # exclusively (waiters deep-copy in get()).
+        # on write, so the caller owns this instance exclusively.
         return data
 
     def _cache_key(
@@ -712,7 +590,7 @@ class IfixitClient:
 
     # -- Guide methods ---------------------------------------------------------
 
-    async def get_guide(
+    def get_guide(
         self,
         guideid: int | str,
         detail: str = "summary",
@@ -755,7 +633,7 @@ class IfixitClient:
             params["langid"] = lang
 
         try:
-            data = await self.get(f"/guides/{guide_id}", params=params)
+            data = self.get(f"/guides/{guide_id}", params=params)
         except NotFoundError as exc:
             # Translate the generic 404 mapping into a per-guide message.
             raise ValueError(f"Guide not found: {guide_id}") from exc
@@ -772,7 +650,7 @@ class IfixitClient:
             return self._summarize_guide(data)
         return self._full_guide(data, max_steps)
 
-    async def list_guides(
+    def list_guides(
         self,
         filter_type: str | None = None,
         offset: int = 0,
@@ -807,14 +685,14 @@ class IfixitClient:
             _validate_string_length("modified_since", modified_since)
             params.append(("modifiedSince", modified_since))
 
-        data = await self.get("/guides", params=params, cache_ttl=0)
+        data = self.get("/guides", params=params, cache_ttl=0)
         if not isinstance(data, list):
             raise ValueError("Unexpected API response format")
         return data
 
     # -- Search ----------------------------------------------------------------
 
-    async def search(
+    def search(
         self,
         query: str,
         doctypes: str = "guide",
@@ -859,7 +737,7 @@ class IfixitClient:
             _validate_string_length("lang", lang)
             params["langid"] = lang
 
-        data = await self.get(
+        data = self.get(
             f"/suggest/{quote(query, safe='')}", params=params, cache_ttl=0
         )
         if not isinstance(data, dict):
@@ -871,7 +749,7 @@ class IfixitClient:
 
     # -- Categories --------------------------------------------------------------
 
-    async def get_categories(self, path: str | None = None) -> list[str]:
+    def get_categories(self, path: str | None = None) -> list[str]:
         """List category names from the /categories tree (cached, TTL_30MIN).
 
         With no *path* (or an empty string), returns the top-level category
@@ -913,7 +791,7 @@ class IfixitClient:
         cache_key = self._cache_key("/categories", None)
         data = self._get_cached_ref(cache_key, TTL_30MIN)
         if data is None:
-            data = await self.get("/categories")
+            data = self.get("/categories")
         if not isinstance(data, dict):
             raise ValueError("Unexpected API response format")
 
@@ -938,7 +816,7 @@ class IfixitClient:
 
     # -- Device / wiki methods ------------------------------------------------
 
-    async def get_device(
+    def get_device(
         self, title: str, namespace: str = "CATEGORY"
     ) -> dict:
         """Fetch a device wiki page, projected to a compact summary (cached).
@@ -962,7 +840,7 @@ class IfixitClient:
         title = _validate_title(title)
         namespace = _validate_namespace(namespace)
         try:
-            data = await self.get(
+            data = self.get(
                 f"/wikis/{quote(namespace, safe='')}/{quote(title, safe='')}"
             )
         except NotFoundError as exc:
@@ -972,7 +850,7 @@ class IfixitClient:
             raise ValueError("Unexpected API response format")
         return self._project_device(data)
 
-    async def list_device_guides(
+    def list_device_guides(
         self, title: str, namespace: str = "CATEGORY"
     ) -> list[dict]:
         """List a device's guides, compacted (cached, TTL_30MIN).
@@ -988,7 +866,7 @@ class IfixitClient:
         title = _validate_title(title)
         namespace = _validate_namespace(namespace)
         try:
-            data = await self.get(
+            data = self.get(
                 f"/wikis/{quote(namespace, safe='')}/{quote(title, safe='')}"
             )
         except NotFoundError as exc:
@@ -1022,7 +900,7 @@ class IfixitClient:
                 merged.append(self._compact_guide_item(item))
         return merged
 
-    async def get_maintenance_schedule(
+    def get_maintenance_schedule(
         self, title: str, namespace: str = "CATEGORY"
     ) -> dict:
         """Fetch a device's maintenance schedule (cached, TTL_30MIN).
@@ -1042,7 +920,7 @@ class IfixitClient:
         title = _validate_title(title)
         namespace = _validate_namespace(namespace)
         try:
-            data = await self.get(
+            data = self.get(
                 f"/wikis/maintenance/{quote(namespace, safe='')}/"
                 f"{quote(title, safe='')}"
             )
@@ -1063,7 +941,7 @@ class IfixitClient:
 
     # -- Media / user methods --------------------------------------------------
 
-    async def get_media(
+    def get_media(
         self, media_id: int | str, media_type: str = "images"
     ) -> dict:
         """Fetch a media object's CDN URLs by id (cached, TTL_HOUR).
@@ -1085,7 +963,7 @@ class IfixitClient:
             )
 
         try:
-            data = await self.get(
+            data = self.get(
                 f"/media/{media_type}/{media_id_int}", cache_ttl=TTL_HOUR
             )
         except NotFoundError as exc:
@@ -1098,7 +976,7 @@ class IfixitClient:
             raise ValueError("Unexpected API response format")
         return data
 
-    async def get_user(self, user_id: int | str) -> dict:
+    def get_user(self, user_id: int | str) -> dict:
         """Fetch a user profile by id (cached, TTL_30MIN).
 
         GET /users/{user_id}. Returns the API's compact profile dict
@@ -1116,7 +994,7 @@ class IfixitClient:
         """
         user_id_int = _validate_positive_int("user_id", user_id)
         try:
-            data = await self.get(f"/users/{user_id_int}")
+            data = self.get(f"/users/{user_id_int}")
         except NotFoundError as exc:
             # Translate the generic 404 mapping into a per-user message.
             raise ValueError(f"User not found: {user_id_int}") from exc
@@ -1133,7 +1011,7 @@ class IfixitClient:
         # about_text key — nothing fabricated, nothing leaked.
         return profile
 
-    async def list_user_guides(
+    def list_user_guides(
         self, user_id: int | str, offset: int = 0, limit: int | str = 20
     ) -> list[dict]:
         """List a user's guide summaries (paginated).
@@ -1158,7 +1036,7 @@ class IfixitClient:
             raise ValueError("offset must be a non-negative integer")
 
         try:
-            data = await self.get(
+            data = self.get(
                 f"/users/{user_id_int}/guides",
                 params=[("offset", offset), ("limit", limit)],
                 cache_ttl=0,
@@ -1370,13 +1248,11 @@ class IfixitClient:
     def _full_guide(self, data: dict, max_steps: int | None) -> dict:
         """Full guide with *_raw stripped and rendered HTML converted to text.
 
-        *data* is deep-copied BEFORE any mutation: the creator of an
-        in-flight request receives the shared fetch task's result BY
-        REFERENCE, and concurrent waiters deep-copy that same object when
-        they resume — an in-place projection would race them, corrupting
-        their copies (QA Round 4: summary waiters lost their title
-        fallback text; unrestricted full waiters got the truncated step
-        list). RecursionError from the copy or the strip pass
+        *data* is deep-copied BEFORE any mutation: get() currently hands
+        back an exclusively-owned object, so the copy is defensive
+        (kept from the pre-serialized-loop contract; it also pins the
+        caller-visible guarantee that the projection never touches
+        shared state). RecursionError from the copy or the strip pass
         (pathologically nested payload) is surfaced as a clean ValueError.
         """
         try:
