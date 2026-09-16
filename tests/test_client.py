@@ -2307,10 +2307,10 @@ def _categories_payload() -> dict:
 # ---------------------------------------------------------------------------
 
 
-async def test_search_returns_query_and_results() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_suggest_payload()))
+def test_search_returns_query_and_results() -> None:
+    ac = _client_with(lambda r: json_response(_suggest_payload()))
 
-    data = await ac.search("iphone")
+    data = ac.search("iphone")
 
     assert data["query"] == "iphone"
     assert len(data["results"]) == 2
@@ -2321,10 +2321,10 @@ async def test_search_returns_query_and_results() -> None:
 
 
 @pytest.mark.parametrize("bad", ["", "   ", "\t\n", None, 42])
-async def test_search_rejects_empty_or_non_string_query(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_suggest_payload()))
+def test_search_rejects_empty_or_non_string_query(bad) -> None:
+    ac = _client_with(lambda r: json_response(_suggest_payload()))
     with pytest.raises(ValueError, match="query"):
-        await ac.search(bad)
+        ac.search(bad)
 
 
 # QA Round 13 (R13-5): unbounded string params. quote() can expand a
@@ -2334,12 +2334,12 @@ async def test_search_rejects_empty_or_non_string_query(bad) -> None:
 # with a clean ValueError naming the field.
 
 
-async def test_search_rejects_overlong_query() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_suggest_payload()))
+def test_search_rejects_overlong_query() -> None:
+    ac = _client_with(lambda r: json_response(_suggest_payload()))
     with pytest.raises(
         ValueError, match="query exceeds maximum length of 100000 characters"
     ):
-        await ac.search("x" * 100_001)
+        ac.search("x" * 100_001)
 
 
 def test_string_length_cap_boundary_is_exact() -> None:
@@ -2369,129 +2369,137 @@ def test_string_length_cap_boundary_is_exact() -> None:
         ("lang", {"lang": "x" * 100_001}),
     ],
 )
-async def test_search_rejects_overlong_optional_params(field, kwargs) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_suggest_payload()))
+def test_search_rejects_overlong_optional_params(field, kwargs) -> None:
+    ac = _client_with(lambda r: json_response(_suggest_payload()))
     with pytest.raises(
         ValueError,
         match=rf"{field} exceeds maximum length of 100000 characters",
     ):
-        await ac.search("iphone", **kwargs)
+        ac.search("iphone", **kwargs)
 
 
 @pytest.mark.parametrize(
     "doctype",
     ["guide", "item", "topic", "device", "category", "question", "post", "all"],
 )
-async def test_search_accepts_all_documented_doctypes(doctype) -> None:
+def test_search_accepts_all_documented_doctypes(doctype) -> None:
+    from urllib.parse import parse_qs, urlparse
+
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=_suggest_payload())
+    def handler(request):
+        seen["params"] = parse_qs(urlparse(request.full_url).query)
+        return json_response(_suggest_payload())
 
     ac = _client_with(handler)
-    await ac.search("iphone", doctypes=doctype)
-    assert seen["params"]["doctypes"] == doctype
+    ac.search("iphone", doctypes=doctype)
+    assert seen["params"]["doctypes"] == [doctype]
 
 
 @pytest.mark.parametrize(
     "bad",
     ["guides", "foo", "", "  ", "guide,foo", "guide,", "GUIDE", "Guide", None],
 )
-async def test_search_rejects_invalid_doctypes(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_suggest_payload()))
+def test_search_rejects_invalid_doctypes(bad) -> None:
+    ac = _client_with(lambda r: json_response(_suggest_payload()))
     with pytest.raises(ValueError, match="doctypes"):
-        await ac.search("iphone", doctypes=bad)
+        ac.search("iphone", doctypes=bad)
 
 
-async def test_search_accepts_doctypes_csv() -> None:
+def test_search_accepts_doctypes_csv() -> None:
+    from urllib.parse import parse_qs, urlparse
+
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=_suggest_payload())
+    def handler(request):
+        seen["params"] = parse_qs(urlparse(request.full_url).query)
+        return json_response(_suggest_payload())
 
     ac = _client_with(handler)
-    await ac.search("iphone", doctypes="guide, device")
-    assert seen["params"]["doctypes"] == "guide,device"
+    ac.search("iphone", doctypes="guide, device")
+    assert seen["params"]["doctypes"] == ["guide,device"]
 
 
-async def test_search_device_param_passthrough() -> None:
+def test_search_device_param_passthrough() -> None:
+    from urllib.parse import parse_qs, urlparse
+
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=_suggest_payload())
+    def handler(request):
+        seen["params"] = parse_qs(urlparse(request.full_url).query)
+        return json_response(_suggest_payload())
 
     ac = _client_with(handler)
-    await ac.search("battery", device="iPhone 13")
-    assert seen["params"]["guideDevice"] == "iPhone 13"
+    ac.search("battery", device="iPhone 13")
+    assert seen["params"]["guideDevice"] == ["iPhone 13"]
 
     # No device -> no guideDevice param at all.
-    await ac.search("battery")
+    ac.search("battery")
     assert "guideDevice" not in seen["params"]
 
 
-async def test_search_lang_param_passthrough() -> None:
+def test_search_lang_param_passthrough() -> None:
+    from urllib.parse import parse_qs, urlparse
+
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=_suggest_payload())
+    def handler(request):
+        seen["params"] = parse_qs(urlparse(request.full_url).query)
+        return json_response(_suggest_payload())
 
     ac = _client_with(handler)
-    await ac.search("battery", lang="de")
-    assert seen["params"]["langid"] == "de"
+    ac.search("battery", lang="de")
+    assert seen["params"]["langid"] == ["de"]
 
-    await ac.search("battery")
+    ac.search("battery")
     assert "langid" not in seen["params"]
 
 
-async def test_search_query_goes_into_path_stripped_and_encoded() -> None:
+def test_search_query_goes_into_path_stripped_and_encoded() -> None:
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        return httpx.Response(200, json=_suggest_payload())
+    def handler(request):
+        seen["url"] = request.full_url
+        return json_response(_suggest_payload())
 
     ac = _client_with(handler)
-    await ac.search("  iPhone 13  ")
+    ac.search("  iPhone 13  ")
     assert "/suggest/iPhone%2013" in seen["url"]
 
 
-async def test_search_not_cached() -> None:
+def test_search_not_cached() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_suggest_payload())
+        return json_response(_suggest_payload())
 
     ac = _client_with(handler)
-    await ac.search("iphone")
-    await ac.search("iphone")
+    ac.search("iphone")
+    ac.search("iphone")
     assert call_count == 2  # volatile suggestions are never cached
     assert len(ac._cache) == 0
 
 
-async def test_search_rejects_non_dict_response() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=[1, 2]))
+def test_search_rejects_non_dict_response() -> None:
+    ac = _client_with(lambda r: json_response([1, 2]))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.search("iphone")
+        ac.search("iphone")
 
 
-async def test_search_missing_results_key_raises() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json={"query": "iphone"}))
+def test_search_missing_results_key_raises() -> None:
+    ac = _client_with(lambda r: json_response({"query": "iphone"}))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.search("iphone")
+        ac.search("iphone")
 
 
-async def test_search_non_list_results_raises() -> None:
+def test_search_non_list_results_raises() -> None:
     ac = _client_with(
-        lambda r: httpx.Response(200, json={"query": "iphone", "results": "nope"})
+        lambda r: json_response({"query": "iphone", "results": "nope"})
     )
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.search("iphone")
+        ac.search("iphone")
 
 
 # ---------------------------------------------------------------------------
@@ -2499,10 +2507,10 @@ async def test_search_non_list_results_raises() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_get_categories_top_level_returns_16_sorted_names() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_categories_payload()))
+def test_get_categories_top_level_returns_16_sorted_names() -> None:
+    ac = _client_with(lambda r: json_response(_categories_payload()))
 
-    names = await ac.get_categories()
+    names = ac.get_categories()
 
     assert len(names) == 16
     assert names == sorted(TOP_LEVEL_CATEGORIES)
@@ -2510,55 +2518,55 @@ async def test_get_categories_top_level_returns_16_sorted_names() -> None:
     assert all(isinstance(n, str) for n in names)
 
 
-async def test_get_categories_subtree_navigation() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_categories_payload()))
+def test_get_categories_subtree_navigation() -> None:
+    ac = _client_with(lambda r: json_response(_categories_payload()))
 
-    assert await ac.get_categories("Mac") == ["MacBook", "iMac", "iPod"]
-    assert await ac.get_categories("Mac/MacBook") == ["MacBook Air", "MacBook Pro"]
-    assert await ac.get_categories("Phone/iPhone") == ["iPhone 13", "iPhone 5c"]
+    assert ac.get_categories("Mac") == ["MacBook", "iMac", "iPod"]
+    assert ac.get_categories("Mac/MacBook") == ["MacBook Air", "MacBook Pro"]
+    assert ac.get_categories("Phone/iPhone") == ["iPhone 13", "iPhone 5c"]
 
 
-async def test_get_categories_leaf_returns_empty_list() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_categories_payload()))
+def test_get_categories_leaf_returns_empty_list() -> None:
+    ac = _client_with(lambda r: json_response(_categories_payload()))
 
-    assert await ac.get_categories("Mac/iPod") == []
-    assert await ac.get_categories("Game Console") == []
+    assert ac.get_categories("Mac/iPod") == []
+    assert ac.get_categories("Game Console") == []
 
 
 @pytest.mark.parametrize(
     "bad",
     ["Nintendo", "Mac/Nintendo", "Mac/iPod/Deep", "Phone/iPhone/iPhone 5c/X"],
 )
-async def test_get_categories_invalid_path_raises(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_categories_payload()))
+def test_get_categories_invalid_path_raises(bad) -> None:
+    ac = _client_with(lambda r: json_response(_categories_payload()))
     with pytest.raises(ValueError, match="Category not found"):
-        await ac.get_categories(bad)
+        ac.get_categories(bad)
 
 
-async def test_get_categories_path_normalization() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_categories_payload()))
+def test_get_categories_path_normalization() -> None:
+    ac = _client_with(lambda r: json_response(_categories_payload()))
 
     # Whitespace around segments is stripped.
-    assert await ac.get_categories("  Mac / MacBook  ") == [
+    assert ac.get_categories("  Mac / MacBook  ") == [
         "MacBook Air",
         "MacBook Pro",
     ]
     # Empty segments (consecutive/leading/trailing slashes) are rejected.
     for bad in ["/", "Mac//MacBook", "/Mac", "Mac/", "Mac/ /MacBook"]:
         with pytest.raises(ValueError):
-            await ac.get_categories(bad)
+            ac.get_categories(bad)
 
 
-async def test_get_categories_empty_path_means_top_level() -> None:
+def test_get_categories_empty_path_means_top_level() -> None:
     # QA finding: browse_categories(path="") errored instead of returning
     # the top level. An empty/whitespace-only path is now treated as None.
-    ac = _client_with(lambda r: httpx.Response(200, json=_categories_payload()))
+    ac = _client_with(lambda r: json_response(_categories_payload()))
 
-    assert await ac.get_categories("") == sorted(TOP_LEVEL_CATEGORIES)
-    assert await ac.get_categories("   ") == sorted(TOP_LEVEL_CATEGORIES)
+    assert ac.get_categories("") == sorted(TOP_LEVEL_CATEGORIES)
+    assert ac.get_categories("   ") == sorted(TOP_LEVEL_CATEGORIES)
 
 
-async def test_get_categories_navigation_does_not_deep_copy_tree(
+def test_get_categories_navigation_does_not_deep_copy_tree(
     monkeypatch,
 ) -> None:
     # QA finding: every browse_categories call deep-copied the whole ~1.5MB
@@ -2575,45 +2583,45 @@ async def test_get_categories_navigation_does_not_deep_copy_tree(
 
     monkeypatch.setattr(copy_module, "deepcopy", spy_deepcopy)
 
-    ac = _client_with(lambda r: httpx.Response(200, json=_categories_payload()))
-    await ac.get_categories("Mac")  # populate cache (one deep copy on write)
+    ac = _client_with(lambda r: json_response(_categories_payload()))
+    ac.get_categories("Mac")  # populate cache (one deep copy on write)
     assert len(deepcopy_calls) == 1
 
-    await ac.get_categories("Mac/MacBook")
-    await ac.get_categories()
+    ac.get_categories("Mac/MacBook")
+    ac.get_categories()
     assert len(deepcopy_calls) == 1  # navigation never copies the tree
 
 
-async def test_get_categories_cached_ref_is_same_object_across_calls() -> None:
+def test_get_categories_cached_ref_is_same_object_across_calls() -> None:
     # The cache entry object itself is served (identity preserved) — proof
     # that navigation doesn't produce per-call copies.
-    ac = _client_with(lambda r: httpx.Response(200, json=_categories_payload()))
-    await ac.get_categories()
+    ac = _client_with(lambda r: json_response(_categories_payload()))
+    ac.get_categories()
 
     key = ac._cache_key("/categories", None)
     ref1 = ac._get_cached_ref(key, TTL_30MIN)
-    await ac.get_categories("Mac")
+    ac.get_categories("Mac")
     ref2 = ac._get_cached_ref(key, TTL_30MIN)
 
     assert ref1 is ref2
     assert ref1 == _categories_payload()
     # The public get() still returns deep copies.
-    public = await ac.get("/categories")
+    public = ac.get("/categories")
     assert public is not ref1
 
 
-async def test_get_categories_raw_tree_fetched_once_then_projected() -> None:
+def test_get_categories_raw_tree_fetched_once_then_projected() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_categories_payload())
+        return json_response(_categories_payload())
 
     ac = _client_with(handler)
-    top = await ac.get_categories()
-    subtree = await ac.get_categories("Mac")
-    deep = await ac.get_categories("Mac/MacBook")
+    top = ac.get_categories()
+    subtree = ac.get_categories("Mac")
+    deep = ac.get_categories("Mac/MacBook")
 
     assert call_count == 1  # the 1.5MB tree is fetched once, cached (TTL_30MIN)
     assert top == sorted(TOP_LEVEL_CATEGORIES)
@@ -2621,50 +2629,50 @@ async def test_get_categories_raw_tree_fetched_once_then_projected() -> None:
     assert deep == ["MacBook Air", "MacBook Pro"]
 
 
-async def test_get_categories_returned_lists_are_deep_copies() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_categories_payload()))
+def test_get_categories_returned_lists_are_deep_copies() -> None:
+    ac = _client_with(lambda r: json_response(_categories_payload()))
 
-    first = await ac.get_categories()
+    first = ac.get_categories()
     first.clear()
     first.append("Hacked")
 
     # Mutating the returned list must not corrupt the cache.
-    second = await ac.get_categories()
+    second = ac.get_categories()
     assert second == sorted(TOP_LEVEL_CATEGORIES)
     assert "Hacked" not in second
 
-    subtree = await ac.get_categories("Mac")
+    subtree = ac.get_categories("Mac")
     subtree[:] = []
-    assert await ac.get_categories("Mac") == ["MacBook", "iMac", "iPod"]
+    assert ac.get_categories("Mac") == ["MacBook", "iMac", "iPod"]
 
 
-async def test_get_categories_rejects_non_dict_response() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=[1, 2]))
+def test_get_categories_rejects_non_dict_response() -> None:
+    ac = _client_with(lambda r: json_response([1, 2]))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_categories()
+        ac.get_categories()
 
 
-async def test_get_categories_rejects_non_string_path() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_categories_payload()))
+def test_get_categories_rejects_non_string_path() -> None:
+    ac = _client_with(lambda r: json_response(_categories_payload()))
     with pytest.raises(ValueError, match="path"):
-        await ac.get_categories(42)
+        ac.get_categories(42)
 
 
-async def test_get_categories_rejects_overlong_path() -> None:
+def test_get_categories_rejects_overlong_path() -> None:
     # QA Round 13 (R13-5): the path is capped like every other string
     # param — a 100K-char path must fail cleanly, before any IO.
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_categories_payload())
+        return json_response(_categories_payload())
 
     ac = _client_with(handler)
     with pytest.raises(
         ValueError, match="path exceeds maximum length of 100000 characters"
     ):
-        await ac.get_categories("Mac/" + "x" * 100_000)
+        ac.get_categories("Mac/" + "x" * 100_000)
     assert call_count == 0
 
 
@@ -2677,61 +2685,61 @@ async def test_get_categories_rejects_overlong_path() -> None:
         ({"Mac": {"iPod": "junk"}}, "Mac/iPod"),
     ],
 )
-async def test_get_categories_malformed_tree_raises_value_error(
+def test_get_categories_malformed_tree_raises_value_error(
     tree, path
 ) -> None:
     # A subtree value that is neither a nested dict nor None is a
     # malformed tree — reject it instead of silently returning [].
-    ac = _client_with(lambda r: httpx.Response(200, json=tree))
+    ac = _client_with(lambda r: json_response(tree))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_categories(path)
+        ac.get_categories(path)
 
 
-async def test_get_categories_malformed_tree_mid_path_raises() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json={"Mac": "junk"}))
+def test_get_categories_malformed_tree_mid_path_raises() -> None:
+    ac = _client_with(lambda r: json_response({"Mac": "junk"}))
     with pytest.raises(ValueError):
-        await ac.get_categories("Mac/MacBook")
+        ac.get_categories("Mac/MacBook")
 
 
-async def test_get_categories_bad_path_rejected_before_network_io() -> None:
+def test_get_categories_bad_path_rejected_before_network_io() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_categories_payload())
+        return json_response(_categories_payload())
 
     ac = _client_with(handler)
     for bad in ["Mac//iPod", "/Mac", "Mac/", "Mac/ /MacBook", 42]:
         with pytest.raises(ValueError):
-            await ac.get_categories(bad)
+            ac.get_categories(bad)
     assert call_count == 0  # path validation happens before any network IO
 
 
-async def test_get_categories_mixed_type_keys_raise_clean_value_error(
+def test_get_categories_mixed_type_keys_raise_clean_value_error(
     monkeypatch,
 ) -> None:
     ac = IfixitClient(min_request_interval=0)
 
-    async def fake_get(path, params=None, cache_ttl=TTL_30MIN):
+    def fake_get(path, params=None, cache_ttl=TTL_30MIN):
         return {"Mac": {"iPod": None, 42: None}}
 
     monkeypatch.setattr(ac, "get", fake_get)
     # sorted() over mixed-type keys would raise TypeError; the guard must
     # surface a clean ValueError instead.
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_categories("Mac")
+        ac.get_categories("Mac")
 
 
-async def test_get_categories_top_level_mixed_type_keys_raise(monkeypatch) -> None:
+def test_get_categories_top_level_mixed_type_keys_raise(monkeypatch) -> None:
     ac = IfixitClient(min_request_interval=0)
 
-    async def fake_get(path, params=None, cache_ttl=TTL_30MIN):
+    def fake_get(path, params=None, cache_ttl=TTL_30MIN):
         return {"Mac": None, 42: None}
 
     monkeypatch.setattr(ac, "get", fake_get)
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.get_categories()
+        ac.get_categories()
 
 
 # ---------------------------------------------------------------------------
