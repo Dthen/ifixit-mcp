@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import io
 import time
+import urllib.error
 from typing import Any
 
-import httpx
 import pytest
 
+from conftest import json_response, make_mock_client, make_urlopen
+from ifixit_mcp import client as client_module
 from ifixit_mcp.client import (
     BASE_URL,
     DEFAULT_USER_AGENT,
@@ -21,6 +24,7 @@ from ifixit_mcp.client import (
     TTL_HOUR,
     TTL_MINUTE,
     IfixitClient,
+    _HTTPStatusError,
     _MAX_HTML_TO_TEXT_INPUT,
     _html_to_text,
     _rendered_to_text_key,
@@ -35,21 +39,27 @@ from ifixit_mcp.client import (
 
 
 def _ok_client(**kwargs) -> IfixitClient:
-    """IfixitClient backed by a MockTransport that always returns 200."""
+    """IfixitClient backed by a fake ``_urlopen`` that always returns 200."""
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"ok": True})
+    def handler(request):
+        return json_response({"ok": True})
 
-    transport = httpx.MockTransport(handler)
-    http = httpx.AsyncClient(transport=transport)
-    return IfixitClient(client=http, min_request_interval=0, **kwargs)
+    return make_mock_client(handler, **kwargs)
 
 
 def _client_with(handler) -> IfixitClient:
-    """IfixitClient backed by a MockTransport with the given handler."""
-    transport = httpx.MockTransport(handler)
-    http_client = httpx.AsyncClient(transport=transport)
-    return IfixitClient(client=http_client, min_request_interval=0, backoff_base=0.01)
+    """IfixitClient backed by a fake ``_urlopen`` with the given handler."""
+    return make_mock_client(handler)
+
+
+def _recorded_headers(request) -> dict[str, str]:
+    """Lower-cased header map of a recorded urllib Request.
+
+    ``urllib.request.Request`` canonicalizes ``"User-Agent"`` to
+    ``"User-agent"``, so lookups go through a lowered view (same pattern as
+    the T06 seam differential).
+    """
+    return {k.lower(): v for k, v in request.headers.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -76,39 +86,27 @@ def test_default_user_agent_has_repo_url() -> None:
     assert "https://github.com/Dthen/ifixit-mcp" in DEFAULT_USER_AGENT
 
 
-async def test_default_user_agent_sent() -> None:
-    seen: dict[str, str] = {}
+def test_default_user_agent_sent(monkeypatch) -> None:
+    # UA asserted via the recorded Request headers; the literal must stay
+    # byte-stable (0.1.0-in-UA decision — T26 does NOT change it).
+    fake = make_urlopen(lambda request: json_response({"ok": True}))
+    monkeypatch.setattr(client_module, "_urlopen", fake)
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["ua"] = request.headers.get("user-agent", "")
-        return httpx.Response(200, json={"ok": True})
-
-    transport = httpx.MockTransport(handler)
     ac = IfixitClient(min_request_interval=0)
-    ac._client = httpx.AsyncClient(
-        transport=transport, headers={"User-Agent": DEFAULT_USER_AGENT}
-    )
-    ac._owns_client = True
-    await ac._request("GET", f"{BASE_URL}/x")
-    assert "ifixit-mcp" in seen["ua"]
-    await ac.aclose()
+    resp = ac._request("GET", f"{BASE_URL}/x")
+    assert resp.status_code == 200
+    assert _recorded_headers(fake.requests[0])["user-agent"] == DEFAULT_USER_AGENT
 
 
-async def test_custom_user_agent_respected() -> None:
-    seen: dict[str, str] = {}
+def test_custom_user_agent_respected(monkeypatch) -> None:
+    fake = make_urlopen(lambda request: json_response({"ok": True}))
+    monkeypatch.setattr(client_module, "_urlopen", fake)
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["ua"] = request.headers.get("user-agent", "")
-        return httpx.Response(200, json={"ok": True})
-
-    transport = httpx.MockTransport(handler)
     custom = "my-custom-agent/9.9"
     ac = IfixitClient(user_agent=custom, min_request_interval=0)
-    ac._client = httpx.AsyncClient(transport=transport, headers={"User-Agent": custom})
-    ac._owns_client = True
-    await ac._request("GET", f"{BASE_URL}/x")
-    assert seen["ua"] == custom
-    await ac.aclose()
+    resp = ac._request("GET", f"{BASE_URL}/x")
+    assert resp.status_code == 200
+    assert _recorded_headers(fake.requests[0])["user-agent"] == custom
 
 
 # ---------------------------------------------------------------------------
@@ -341,7 +339,7 @@ async def test_failed_in_flight_fetch_can_be_retried() -> None:
         return httpx.Response(200, json={"ok": True})
 
     ac = _client_with(handler)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(_HTTPStatusError):
         await ac.get("/guides/1220")
     assert len(ac._in_flight) == 0  # marker cleared on failure
 
@@ -585,7 +583,7 @@ async def test_429_every_attempt_raises_after_max_retries() -> None:
         backoff_base=0.01,
     )
 
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(_HTTPStatusError):
         await ac._request("GET", f"{BASE_URL}/x")
     assert call_count == max_retries + 1
 
@@ -1009,7 +1007,7 @@ async def test_get_500_raises_http_status_error() -> None:
         return httpx.Response(500, json={"error": True, "message": "boom"})
 
     ac = _client_with(handler)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(_HTTPStatusError):
         await ac.get("/guides/1220")
 
 
