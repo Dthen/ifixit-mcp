@@ -40,7 +40,8 @@ MAX_HTML_CONVERT_DEPTH = 50
 MAX_STRING_PARAM_LENGTH = 100_000
 
 # Default User-Agent (identifies the client and points at the public
-# repository).
+# repository). UA literal intentionally carries 0.1.0 — wire identity,
+# not package version; see MIGRATION-NOTES.
 DEFAULT_USER_AGENT = "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
 
 # Rate limiting defaults.

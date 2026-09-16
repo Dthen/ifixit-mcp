@@ -32,7 +32,7 @@ import subprocess
 import pytest
 
 # --- spawn constants: ONE seam; T26 flips PROD_PY to the v2 venv python ------
-PROD_PY = "/mnt/HC_Volume_105667182/kimbo/mcp-venvs/ifixit-mcp/bin/python3"  # today's production interpreter (chain: real config shape, $PYO = fastmcp 3.4.7)
+PROD_PY = "/mnt/HC_Volume_105667182/kimbo/mcp-venvs/ifixit-mcp-v2/bin/python3"  # today's production interpreter (chain: real config shape, $PYO = fastmcp 3.4.7 -> v2 venv)
 SERVER_ARGS = ["-m", "ifixit_mcp.server"]  # mirrors ~/.hermes/config.yaml ifixit entry exactly
 SERVER_CMD = [PROD_PY] + SERVER_ARGS
 
