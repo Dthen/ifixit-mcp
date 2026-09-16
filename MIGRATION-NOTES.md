@@ -72,3 +72,19 @@ $ git show pre-migration/20260914:src/ifixit_mcp/client.py | grep -c 'def '
 $ git show pre-migration/20260914:src/ifixit_mcp/server.py | grep -c 'async def'
 9
 ```
+
+## Golden tools/list — frozen spec (T02)
+
+`golden/ifixit.tools.json` (T01 capture, now TRACKED via the `golden/*` +
+`!golden/*.json` ignore rule) is the frozen characterization spec for the
+migration. Anchor for the T29 re-assert:
+
+```
+$ sha256sum golden/ifixit.tools.json
+c9dc9047e8fec3ac4d7c33cefe9ff24d8baa80c326b8dc7b3378ef626064f411  golden/ifixit.tools.json
+```
+
+8 tools, legacy registration order pinned by `tests/test_golden_frozen.py`
+(unconditional load — no skipif). Every legacy tool carries `outputSchema`;
+ruling D3 requires the migrated server to STRIP it (asserted absent by later
+era-suite wire tasks).

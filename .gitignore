@@ -18,3 +18,7 @@ env/
 .DS_Store
 .pytest_cache/
 .coverage
+
+# Golden: only the tracked JSON specs survive (freeze tests hard-open them)
+golden/*
+!golden/*.json

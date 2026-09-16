@@ -1,0 +1,388 @@
+[
+  {
+    "name": "search_guides",
+    "description": "Search iFixit's catalog for repair guides (and other content types).\n\nReturns up to 10 results as {\"query\": ..., \"results\": [...]}. Guide\nresults are compacted to {guideid, title, url, type, difficulty,\nsummary} with summary truncated to 200 characters; other result types\n(wiki, question, product) pass through as returned by the API. Use the\ndevice parameter to scope results to a specific device (e.g.\n\"iPhone 13\"). Search results are volatile and never cached.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Free-text search query (e.g. \"battery replacement\")."
+        },
+        "device": {
+          "default": "",
+          "type": "string",
+          "description": "Restrict results to a single device by name (maps to the\nAPI's guideDevice parameter)."
+        },
+        "doctypes": {
+          "default": "guide",
+          "type": "string",
+          "description": "Comma-separated result types: guide, item, topic,\ndevice, category, question, post, or all (default \"guide\")."
+        },
+        "lang": {
+          "default": "",
+          "type": "string",
+          "description": "Optional language code (e.g. \"de\") for localized results\n(maps to the API's langid parameter)."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object",
+      "x-fastmcp-wrap-result": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_guide",
+    "description": "Fetch a repair guide by id.\n\nWith detail=\"summary\" (default) returns the guide's metadata, parts\nand tools lists, and step titles only — a compact overview (steps with\nempty titles fall back to the first line's text). With detail=\"full\"\nreturns everything (steps with rendered text converted to plain text).\nmax_steps truncates the steps list; note it only applies when\ndetail=\"full\" — in summary mode the client ignores it, so the\ncombination is accepted but has no effect.\n\nWARNING: detail=\"full\" guides can exceed 250KB of text — prefer\ndetail=\"summary\" or set max_steps for large guides.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "guideid": {
+          "type": "string",
+          "description": "The guide id (e.g. 1220 or \"1220\")."
+        },
+        "detail": {
+          "default": "summary",
+          "type": "string",
+          "description": "One of \"summary\" (default) or \"full\"."
+        },
+        "max_steps": {
+          "default": "",
+          "type": "string",
+          "description": "Maximum number of steps to include when detail=\"full\"\n(e.g. 10 or \"10\")."
+        },
+        "lang": {
+          "default": "",
+          "type": "string",
+          "description": "Optional language code (e.g. \"de\") for a localized guide\n(maps to the API's langid parameter)."
+        }
+      },
+      "required": [
+        "guideid"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object",
+      "x-fastmcp-wrap-result": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browse_categories",
+    "description": "Browse iFixit's device category tree.\n\nWith no path, returns the ~16 top-level category names (e.g. Mac,\nPhone, Game Console). With a path (\"Mac\" or \"Mac/Mac Laptop\"),\nnavigates the nested tree and returns that subtree's child category\nnames. A leaf or empty subtree yields an empty list. Only category\nnames are returned — the raw tree is ~1.5MB and never leaves the\nclient.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "default": "",
+          "type": "string",
+          "description": "Optional slash-separated category path to descend into\n(e.g. \"Mac\" or \"Mac/Mac Laptop\"); an empty string means the\ntop level."
+        }
+      },
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "anyOf": [
+            {
+              "items": {},
+              "type": "array"
+            },
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object",
+      "x-fastmcp-wrap-result": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_device",
+    "description": "Get a compact overview of a device wiki page.\n\nReturns {title, display_title, repairability_score (when iFixit has\npublished one), summary (first 500 chars), featured_guides\n(title/guideid/url only), children (names only), parts_count,\ntools_count, ancestors (breadcrumb names)}. The raw wiki page can be\n~238KB; this projection keeps the response small for context budgets.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The device title (e.g. \"iPhone\")."
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object",
+      "x-fastmcp-wrap-result": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_device_guides",
+    "description": "List the repair guides available for a device.\n\nReturns the device's guides (and featured guides) as a compact list —\neach entry is projected to {guideid, title, url, difficulty,\ntime_required_max, image_thumbnail}, with optional fields omitted when\nthe API did not provide them.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The device title (e.g. \"iPhone\")."
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object",
+      "x-fastmcp-wrap-result": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_maintenance_schedule",
+    "description": "Get a device's maintenance schedule.\n\nReturns {\"schedules\": [...]} where each schedule describes a\nmaintenance task and its trigger (e.g. battery_health_percent). When\nthe device inherits its schedule from a parent device, the dict also\ncarries \"inherited_from\" (the parent's name). A device with no\nmaintenance schedule yields {\"schedules\": []} — that is the API's\nnormal \"no schedule\" signal (HTTP 200), not an error.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The device title (e.g. \"iPhone\")."
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object",
+      "x-fastmcp-wrap-result": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_media",
+    "description": "Resolve a media object's CDN URLs by id.\n\nReturns the API's image/media object with CDN size URLs (mini,\nthumbnail, standard, original, ...); ungenerated sizes are absent.\nMedia access is permission-checked: assets not referenced by content\nyou can view return an error.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "media_id": {
+          "type": "string",
+          "description": "The media id (e.g. 14056 or \"14056\")."
+        },
+        "media_type": {
+          "default": "images",
+          "type": "string",
+          "description": "One of \"images\" (default), \"videos\", or \"documents\"."
+        }
+      },
+      "required": [
+        "media_id"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object",
+      "x-fastmcp-wrap-result": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_user",
+    "description": "Fetch an iFixit contributor profile.\n\nReturns the user's profile dict (username, reputation, join_date,\nbadge_counts, ...). With include_guides=True, merges the profile with\nthe user's guide list into {\"user\": ..., \"guides\": [...]} where each\nguide is projected to {guideid, title, url}.\n\ninclude_guides is all-or-nothing: if either the profile fetch or the\nguide-list fetch fails (ValueError, network error, or malformed\nresponse), the whole call raises a single clean error — partial data\nis never returned.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "description": "The user id (e.g. 1 or \"1\")."
+        },
+        "include_guides": {
+          "default": "false",
+          "type": "string",
+          "description": "When True, also fetch and include the user's\nguides (projected to guideid/title/url). Accepts true/false\n(also as JSON booleans) or 1/0; any other value is rejected\nwith a clean error."
+        },
+        "limit": {
+          "default": "20",
+          "type": "string",
+          "description": "Maximum number of guides to include when\ninclude_guides=True (1-200, default 20; e.g. 5 or \"5\"). The\nAPI clamps at 200. Validated unconditionally — junk is\nrejected even when include_guides=False leaves it unused\n(QA Round 12, F12-7)."
+        }
+      },
+      "required": [
+        "user_id"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object",
+      "x-fastmcp-wrap-result": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  }
+]
