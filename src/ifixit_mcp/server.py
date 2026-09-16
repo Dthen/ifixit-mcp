@@ -15,12 +15,11 @@ from __future__ import annotations
 
 import json
 import sys
+import urllib.error
 from typing import Any, TypeVar
 
 if hasattr(sys.stdin, "reconfigure"):            # binary/undecodable bytes must not kill the loop
     sys.stdin.reconfigure(errors="replace")      # invalid UTF-8 → U+FFFD → lands in the json.loads except
-
-import asyncio  # only the pre-T08 async handlers' CancelledError branches reference it
 
 from ifixit_mcp import __version__
 from ifixit_mcp.client import (
@@ -195,8 +194,10 @@ def _parse_include_guides(value: Any) -> bool:
 # working and JSON booleans (and other junk) reaching the client validator
 # as plain strings. The legacy schema framework's pre-body validation hook
 # is gone with the framework import; T09 re-attaches _coerce_string as a
-# dispatch-time PARAM_SPECS step, so until then the annotation is a plain
-# str (Optional params use "" as the omitted sentinel).
+# dispatch-time PARAM_SPECS step via handle_call below, so until then the
+# annotation is a plain str (Optional params use "" as the omitted
+# sentinel). Raw wire arguments arrive uncoerced between T08 and T09; the
+# era suite's coercion cases (7-8) go green with T09 per the RED/GREEN ledger.
 StrParam = str
 OptStrParam = StrParam
 # Tool-layer id parameter type (ids are strings at the schema level too).
@@ -264,16 +265,28 @@ def _project_user_guide(item: Any) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Tools
+# Tools (8 sync handlers — T08 de-async: no awaits, no cancellation branches,
+# raises kept). Every handler wraps client failures into the clean
+# "<prefix> failed: <msg>" ValueError family (§5/R3 message strings). The
+# catch tuple is IDENTICAL across all 8 handlers: the legacy code families
+# (ValueError/KeyError/TypeError/AttributeError/RecursionError) plus the
+# urllib transport families. TimeoutError is NOT a URLError subclass on
+# py3.11 (socket.timeout is TimeoutError), so all three
+# (URLError, OSError, TimeoutError) are listed per REFERENCE §5's
+# client-port note — OSError formally subsumes the other two, but the
+# explicit listing is the §5 guidance and the R1 timeout-parity pin.
+# The legacy transport client's InvalidURL role is dead here: long-URL
+# rejects now come from _validate_string_length's ValueError families, never
+# an exception escaping outside this tuple.
 # ---------------------------------------------------------------------------
 
 
-async def search_guides(
+def search_guides(
     query: StrParam,
     device: OptStrParam = "",
     doctypes: StrParam = "guide",
     lang: OptStrParam = "",
-) -> dict | str:
+) -> dict:
     """Search iFixit's catalog for repair guides (and other content types).
 
     Returns up to 10 results as {"query": ..., "results": [...]}. Guide
@@ -296,25 +309,22 @@ async def search_guides(
     """
     try:
         client = get_client()
-        data = await client.search(
+        data = client.search(
             query,
             doctypes=_empty_to_default(doctypes, "guide"),
             device=_empty_to_none(device),
             lang=_empty_to_none(lang),
         )
         results = [_project_search_result(item) for item in data.get("results", [])]
-    except asyncio.CancelledError:
-        # QA Round 3: a cancelled request must not let CancelledError
-        # escape the tool (the legacy runtime caught only Exception, so a
-        # bare CancelledError corrupted JSON-RPC handling). T08 deletes the
-        # branch: no cancellation exists in a serialized sync loop.
-        return "Request cancelled"
     except (
         ValueError,
         KeyError,
         TypeError,
         AttributeError,
         RecursionError,
+        urllib.error.URLError,
+        OSError,
+        TimeoutError,
     ) as e:
         # QA Round 6 (F4): errors RAISE so MCP clients get proper
         # isError: true results instead of isError: false strings.
@@ -322,12 +332,12 @@ async def search_guides(
     return {"query": data.get("query", query), "results": results}
 
 
-async def get_guide(
+def get_guide(
     guideid: IdParam,
     detail: StrParam = "summary",
     max_steps: OptStrParam = "",
     lang: OptStrParam = "",
-) -> dict | str:
+) -> dict:
     """Fetch a repair guide by id.
 
     With detail="summary" (default) returns the guide's metadata, parts
@@ -353,25 +363,26 @@ async def get_guide(
     """
     try:
         client = get_client()
-        return await client.get_guide(
+        return client.get_guide(
             guideid,
             detail=_empty_to_default(detail, "summary"),
             lang=_empty_to_none(lang),
             max_steps=_empty_to_none(max_steps),
         )
-    except asyncio.CancelledError:
-        return "Request cancelled"
     except (
         ValueError,
         KeyError,
         TypeError,
         AttributeError,
         RecursionError,
+        urllib.error.URLError,
+        OSError,
+        TimeoutError,
     ) as e:
         raise ValueError(f"Guide lookup failed: {e}") from e
 
 
-async def browse_categories(path: OptStrParam = "") -> list | dict | str:
+def browse_categories(path: OptStrParam = "") -> list | dict:
     """Browse iFixit's device category tree.
 
     With no path, returns the ~16 top-level category names (e.g. Mac,
@@ -390,20 +401,21 @@ async def browse_categories(path: OptStrParam = "") -> list | dict | str:
     """
     try:
         client = get_client()
-        return await client.get_categories(_empty_to_none(path))
-    except asyncio.CancelledError:
-        return "Request cancelled"
+        return client.get_categories(_empty_to_none(path))
     except (
         ValueError,
         KeyError,
         TypeError,
         AttributeError,
         RecursionError,
+        urllib.error.URLError,
+        OSError,
+        TimeoutError,
     ) as e:
         raise ValueError(f"Category lookup failed: {e}") from e
 
 
-async def get_device(title: StrParam) -> dict | str:
+def get_device(title: StrParam) -> dict:
     """Get a compact overview of a device wiki page.
 
     Returns {title, display_title, repairability_score (when iFixit has
@@ -419,20 +431,21 @@ async def get_device(title: StrParam) -> dict | str:
     """
     try:
         client = get_client()
-        return await client.get_device(title)
-    except asyncio.CancelledError:
-        return "Request cancelled"
+        return client.get_device(title)
     except (
         ValueError,
         KeyError,
         TypeError,
         AttributeError,
         RecursionError,
+        urllib.error.URLError,
+        OSError,
+        TimeoutError,
     ) as e:
         raise ValueError(f"Device lookup failed: {e}") from e
 
 
-async def list_device_guides(title: StrParam) -> list[dict] | str:
+def list_device_guides(title: StrParam) -> list[dict]:
     """List the repair guides available for a device.
 
     Returns the device's guides (and featured guides) as a compact list —
@@ -447,21 +460,22 @@ async def list_device_guides(title: StrParam) -> list[dict] | str:
     """
     try:
         client = get_client()
-        guides = await client.list_device_guides(title)
+        guides = client.list_device_guides(title)
         return [_project_guide_item(item) for item in guides]
-    except asyncio.CancelledError:
-        return "Request cancelled"
     except (
         ValueError,
         KeyError,
         TypeError,
         AttributeError,
         RecursionError,
+        urllib.error.URLError,
+        OSError,
+        TimeoutError,
     ) as e:
         raise ValueError(f"Guide listing failed: {e}") from e
 
 
-async def get_maintenance_schedule(title: StrParam) -> dict | str:
+def get_maintenance_schedule(title: StrParam) -> dict:
     """Get a device's maintenance schedule.
 
     Returns {"schedules": [...]} where each schedule describes a
@@ -478,23 +492,24 @@ async def get_maintenance_schedule(title: StrParam) -> dict | str:
     """
     try:
         client = get_client()
-        return await client.get_maintenance_schedule(title)
-    except asyncio.CancelledError:
-        return "Request cancelled"
+        return client.get_maintenance_schedule(title)
     except (
         ValueError,
         KeyError,
         TypeError,
         AttributeError,
         RecursionError,
+        urllib.error.URLError,
+        OSError,
+        TimeoutError,
     ) as e:
         raise ValueError(f"Maintenance schedule lookup failed: {e}") from e
 
 
-async def get_media(
+def get_media(
     media_id: IdParam,
     media_type: StrParam = "images",
-) -> dict | str:
+) -> dict:
     """Resolve a media object's CDN URLs by id.
 
     Returns the API's image/media object with CDN size URLs (mini,
@@ -510,26 +525,27 @@ async def get_media(
     """
     try:
         client = get_client()
-        return await client.get_media(
+        return client.get_media(
             media_id, media_type=_empty_to_default(media_type, "images")
         )
-    except asyncio.CancelledError:
-        return "Request cancelled"
     except (
         ValueError,
         KeyError,
         TypeError,
         AttributeError,
         RecursionError,
+        urllib.error.URLError,
+        OSError,
+        TimeoutError,
     ) as e:
         raise ValueError(f"Media lookup failed: {e}") from e
 
 
-async def get_user(
+def get_user(
     user_id: IdParam,
     include_guides: StrParam = "false",
     limit: StrParam = "20",
-) -> dict | str:
+) -> dict:
     """Fetch an iFixit contributor profile.
 
     Returns the user's profile dict (username, reputation, join_date,
@@ -571,10 +587,10 @@ async def get_user(
         parsed_limit = _validate_positive_int("limit", limit_value)
         if parsed_limit > GUIDES_MAX_LIMIT:
             raise ValueError("limit must be an integer between 1 and 200")
-        user = await client.get_user(user_id)
+        user = client.get_user(user_id)
         if not want_guides:
             return user
-        guides = await client.list_user_guides(user_id, limit=limit_value)
+        guides = client.list_user_guides(user_id, limit=limit_value)
         return {
             "user": user,
             # QA Round 12 (F12-4): skip malformed (non-dict) entries
@@ -586,14 +602,15 @@ async def get_user(
                 if isinstance(item, dict)
             ],
         }
-    except asyncio.CancelledError:
-        return "Request cancelled"
     except (
         ValueError,
         KeyError,
         TypeError,
         AttributeError,
         RecursionError,
+        urllib.error.URLError,
+        OSError,
+        TimeoutError,
     ) as e:
         raise ValueError(f"User lookup failed: {e}") from e
 
@@ -617,9 +634,45 @@ TOOLS = [
 
 # ---------------------------------------------------------------------------
 # Era loop — REFERENCE §1/§2/§3/§4/§6/§7, copied not re-derived.
-# tools/call routing lands T08 (this commit: handlers still await and are
-# never dispatched; the era suite stays red per the ledger until T10).
 # ---------------------------------------------------------------------------
+
+
+def handle_call(name: str, args):
+    """Dispatch a tools/call to its handler and normalize the outcome (§5).
+
+    T08 wiring: every wire argument is run through _coerce_string inline —
+    the legacy schema framework validated/coerced string-typed arguments
+    BEFORE the tool body ran, and all 8 golden inputSchemas declare every
+    param type "string". T09 replaces this inline loop with the PARAM_SPECS
+    dispatch-time validation step; the coercer bodies do not change.
+
+    Success: the handler's dict/list is returned unchanged (the loop
+    encodes it). Tool errors: the handler raises ValueError("<prefix>
+    failed: <msg>") — §5 keeps tool-level errors as RESULTS, so the raise
+    is caught HERE and becomes {"error": msg} (+isError in the loop).
+    Unknown tool: {"error": f"Unknown tool: {name}"} (§5, never a crash).
+    """
+    handler = _TOOL_DISPATCH.get(name)
+    if handler is None:
+        return {"error": f"Unknown tool: {name}"}
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        return {"error": "arguments must be an object"}
+    try:
+        kwargs = {key: _coerce_string(value) for key, value in args.items()}
+        return handler(**kwargs)
+    except (ValueError, TypeError) as e:
+        # ValueError: the handler's friendly "<prefix> failed: <msg>" family.
+        # TypeError: bad-argument binding errors (missing/unknown params) —
+        # T09's PARAM_SPECS step takes over this arm with clean messages.
+        return {"error": str(e)}
+
+
+# Registration order = TOOLS order = golden order (§4 byte-frozen surface).
+_TOOL_DISPATCH = {
+    tool["name"]: globals()[tool["name"]] for tool in TOOLS
+}
 
 
 def send(resp):
@@ -643,12 +696,32 @@ def main():
                 "capabilities":{"tools":{}}})})
         elif method == "tools/list":            # §4
             send({"jsonrpc":"2.0","id":rid,"result":era_result({"tools":TOOLS})})
+        elif method == "tools/call":            # §5
+            params = req.get("params")
+            if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+                send({"jsonrpc":"2.0","id":rid,"error":{"code":-32602,
+                    "message":"missing required param: params (with string 'name')"}})
+                continue
+            try:
+                result = handle_call(params["name"], params.get("arguments", {}))
+                is_err = isinstance(result, dict) and ("error" in result or "transport_error" in result)
+                # D4 override of §5's snippet: the legacy framework serialized tool text
+                # COMPACT + non-ASCII-preserving (golden/legacy-behavior.json pins the bytes);
+                # indent=2 would fail every dict-tool byte-compare. Pattern decision rule per
+                # §5 — derived encoding, not tagged drift.
+                payload: dict = {"content": [{"type": "text", "text": json.dumps(
+                    result, separators=(",", ":"), ensure_ascii=False)}]}
+                if is_err:
+                    payload["isError"] = True
+                send({"jsonrpc":"2.0","id":rid,"result":era_result(payload)})
+            except Exception as e:                       # dispatch-level only (shouldn't happen)
+                send({"jsonrpc":"2.0","id":rid,"error":{"code":-32603,"message":str(e)}})
         elif method.startswith("notifications/"): pass    # §6
         elif method == "ping":                  # §6
             send({"jsonrpc":"2.0","id":rid,"result":{}})
         else:
-            # §3 catch-all: includes legacy `initialize` (D2), `tools/call`
-            # until T08, and every other unknown method, per JSON-RPC.
+            # §3 catch-all: includes legacy `initialize` (D2) and every
+            # other unknown method, per JSON-RPC.
             # Never hang, never close — the fallback discover arrives on the
             # SAME pipes.
             if rid is None and "id" not in req: continue   # no-id = notification: never respond

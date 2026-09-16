@@ -28,9 +28,6 @@ Repository = "https://github.com/Dthen/ifixit-mcp"
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio"]
 
-[project.scripts]
-ifixit-mcp = "ifixit_mcp.launcher:main"
-
 [tool.setuptools.packages.find]
 where = ["src"]
 
