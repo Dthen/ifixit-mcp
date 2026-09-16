@@ -608,3 +608,859 @@ def test_real_server_call_tool_raises_clean_error(monkeypatch):
     assert "error" in result
     assert "Device not found: Nokia 3310" in result["error"]
     assert "Traceback" not in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# QA Round 5 (R5): id-param bool coercion — JSON true must never silently
+# fetch id 1. Now goes through handle_call → validate_args → _coerce_string
+# → "True" → client rejects with clean family message.
+# ---------------------------------------------------------------------------
+
+
+class TestIdParamBoolCoercion:
+    """JSON true must never silently fetch id 1 through the REAL handle_call
+    dispatch path (_coerce_string turns True into "True", which the client
+    rejects with the clean family message). It must produce the clean
+    family rejection string instead, and numbers / numeric strings must
+    keep working."""
+
+    def test_call_tool_bool_guideid_rejected_cleanly(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a bool guideid")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("get_guide", {"guideid": True})
+        assert "error" in result
+        assert "guideid must be a positive integer" in result["error"]
+
+    def test_call_tool_int_guideid_coerced_and_works(self, monkeypatch):
+        seen: dict = {}
+
+        def handler(request):
+            seen["url"] = request.full_url
+            return json_response(
+                {
+                    "guideid": 1220,
+                    "title": "Battery Replacement",
+                    "difficulty": "Moderate",
+                    "steps": [{"stepid": 1, "title": "Open the phone"}],
+                }
+            )
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("get_guide", {"guideid": 1})
+        assert result["guideid"] == 1220
+        assert seen["url"].endswith("/guides/1")
+
+    def test_call_tool_string_guideid_works(self, monkeypatch):
+        seen: dict = {}
+
+        def handler(request):
+            seen["url"] = request.full_url
+            return json_response(
+                {
+                    "guideid": 1220,
+                    "title": "Battery Replacement",
+                    "difficulty": "Moderate",
+                    "steps": [{"stepid": 1, "title": "Open the phone"}],
+                }
+            )
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("get_guide", {"guideid": "1220"})
+        assert result["guideid"] == 1220
+        assert seen["url"].endswith("/guides/1220")
+
+    def test_call_tool_junk_guideid_rejected_cleanly(self, monkeypatch):
+        # R5-4: malformed JSON types for the id param must yield the clean
+        # family message — never a raw pydantic ValidationError dump.
+        def handler(request):
+            raise AssertionError("no network call for junk guideid")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("get_guide", {"guideid": [1, 2]})
+        assert "error" in result
+        assert "guideid must be a positive integer" in result["error"]
+
+    def test_call_tool_bool_user_id_rejected_cleanly(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a bool user_id")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("get_user", {"user_id": True})
+        assert "error" in result
+        assert "user_id must be a positive integer" in result["error"]
+
+    def test_call_tool_bool_media_id_rejected_cleanly(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a bool media_id")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("get_media", {"media_id": True})
+        assert "error" in result
+        assert "media_id must be a positive integer" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# QA Round 6 (F1/F3): str-typed non-id params — no bool->int coercion, no
+# pydantic dumps on coercible values
+# ---------------------------------------------------------------------------
+
+
+class TestStrTypedNonIdParams:
+    """JSON true must never silently become max_steps=1 / limit=1 (_coerce_string
+    turns True into "True", which the client rejects with the clean family
+    message), and coercible junk (numbers, floats) on string params must reach
+    the client validator as plain strings — yielding the clean family
+    rejection (raised as a ValueError through handle_call → {"error": ...}),
+    never a raw pydantic ValidationError dump."""
+
+    def test_call_tool_bool_max_steps_rejected_cleanly(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a bool max_steps")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_guide", {"guideid": 1220, "detail": "full", "max_steps": True}
+        )
+        assert "error" in result
+        assert "max_steps must be a positive integer" in result["error"]
+
+    def test_call_tool_float_max_steps_rejected_cleanly(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a float max_steps")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_guide", {"guideid": 1220, "detail": "full", "max_steps": 1.5}
+        )
+        assert "error" in result
+        assert "max_steps must be a positive integer" in result["error"]
+
+    def test_call_tool_string_max_steps_truncates(self, monkeypatch):
+        steps = [{"stepid": i, "title": f"Step {i}"} for i in range(1, 4)]
+
+        def handler(request):
+            return json_response({"guideid": 1220, "title": "T", "steps": steps})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_guide", {"guideid": 1220, "detail": "full", "max_steps": "2"}
+        )
+        assert [s["stepid"] for s in result["steps"]] == [1, 2]
+
+    def test_call_tool_bool_limit_rejected_cleanly(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a bool limit")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_user", {"user_id": 1, "include_guides": True, "limit": True}
+        )
+        assert "error" in result
+        assert "limit must be a positive integer" in result["error"]
+
+    def test_call_tool_string_limit_limits_guides(self, monkeypatch):
+        from urllib.parse import parse_qs, urlparse
+
+        guides = [
+            {
+                "guideid": i,
+                "title": f"Guide {i}",
+                "url": f"https://www.ifixit.com/Guide/{i}",
+            }
+            for i in range(1, 11)
+        ]
+
+        def handler(request):
+            if "/users/1/guides" in request.full_url:
+                parsed = urlparse(request.full_url)
+                limit = int(parse_qs(parsed.query).get("limit", ["20"])[0])
+                return json_response(guides[:limit])
+            return json_response({"userid": 1, "username": "kimbo"})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_user", {"user_id": 1, "include_guides": True, "limit": "5"}
+        )
+        assert len(result["guides"]) == 5
+
+    def test_call_tool_numeric_detail_rejected_cleanly(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a numeric detail")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_guide", {"guideid": 1220, "detail": 5}
+        )
+        assert "error" in result
+        assert "detail must be 'summary' or 'full'" in result["error"]
+
+    def test_call_tool_bool_media_type_rejected_cleanly(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a bool media_type")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_media", {"media_id": 14056, "media_type": True}
+        )
+        assert "error" in result
+        assert "media_type must be one of" in result["error"]
+
+    def test_call_tool_numeric_doctypes_rejected_cleanly(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for numeric doctypes")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "search_guides", {"query": "battery", "doctypes": 5}
+        )
+        assert "error" in result
+        assert "doctypes must be" in result["error"]
+
+    def test_call_tool_bool_title_rejected_cleanly(self, monkeypatch):
+        # title:true -> "True" is a non-empty string, so it reaches the
+        # client and becomes a clean not-found error — never a pydantic
+        # dump and never a fetch of a real device.
+        def handler(request):
+            return json_response({"message": "not found"}, status_code=404)
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("get_device", {"title": True})
+        assert "error" in result
+        assert "Device lookup failed" in result["error"]
+
+    def test_call_tool_numeric_query_coerced_harmlessly(self, monkeypatch):
+        # query:123 -> "123" is a harmless (if useless) search — never a
+        # pydantic dump.
+        seen: dict = {}
+
+        def handler(request):
+            seen["url"] = request.full_url
+            return json_response({"query": "123", "results": []})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("search_guides", {"query": 123})
+        assert result["query"] == "123"
+        assert "/suggest/123" in seen["url"]
+
+    def test_call_tool_object_path_no_pydantic_dump(self, monkeypatch):
+        # Residual case: an object passed to a str param is coerced via
+        # repr before the client validator sees it, so even path:{} cannot
+        # produce a raw pydantic dump — it becomes a clean not-found error
+        # for the literal path "{}" (after a real tree fetch).
+        def handler(request):
+            return json_response({"Mac": {"MacBook": None}, "Phone": None})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("browse_categories", {"path": {}})
+        assert "error" in result
+        assert "Category lookup failed: Category not found: {}" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# QA Round 7 (F1): include_guides is the one bare-bool param
+# ---------------------------------------------------------------------------
+
+
+class TestQA7IncludeGuides:
+    """QA Round 7 (F1): include_guides was the only param annotated as a
+    bare bool, so JSON 2 leaked a raw pydantic bool_parsing dump (with a
+    pydantic.dev link) through the real server. It must accept
+    true/false/1/0 (as JSON booleans, numbers, or strings) and reject
+    everything else with the clean family message."""
+
+    def test_call_tool_include_guides_two_rejected_cleanly(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a junk include_guides")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_user", {"user_id": 1, "include_guides": 2}
+        )
+        assert "error" in result
+        assert "include_guides must be a boolean" in result["error"]
+
+    def test_call_tool_include_guides_junk_object_rejected_cleanly(
+        self, monkeypatch
+    ):
+        def handler(request):
+            raise AssertionError("no network call for a junk include_guides")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_user", {"user_id": 1, "include_guides": {"a": 1}}
+        )
+        assert "error" in result
+        assert "include_guides must be a boolean" in result["error"]
+
+    def test_call_tool_include_guides_string_true_works(self, monkeypatch):
+        def handler(request):
+            if "/users/1/guides" in request.full_url:
+                return json_response(
+                    [{"guideid": 10, "title": "Guide One", "url": "https://www.ifixit.com/Guide/10"}]
+                )
+            return json_response({"userid": 1, "username": "kimbo"})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_user", {"user_id": 1, "include_guides": "true"}
+        )
+        assert result["guides"] == [
+            {"guideid": 10, "title": "Guide One", "url": "https://www.ifixit.com/Guide/10"}
+        ]
+
+    def test_call_tool_include_guides_json_bool_true_works(self, monkeypatch):
+        def handler(request):
+            if "/users/1/guides" in request.full_url:
+                return json_response(
+                    [{"guideid": 10, "title": "Guide One", "url": "https://www.ifixit.com/Guide/10"}]
+                )
+            return json_response({"userid": 1, "username": "kimbo"})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_user", {"user_id": 1, "include_guides": True}
+        )
+        assert result["guides"] == [
+            {"guideid": 10, "title": "Guide One", "url": "https://www.ifixit.com/Guide/10"}
+        ]
+
+    def test_call_tool_include_guides_zero_means_false(self, monkeypatch):
+        def handler(request):
+            if "/users/1/guides" in request.full_url:
+                raise AssertionError("no guides fetch when include_guides is falsy")
+            return json_response({"userid": 1, "username": "kimbo"})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_user", {"user_id": 1, "include_guides": 0}
+        )
+        assert result["username"] == "kimbo"
+        assert "guides" not in result
+
+
+# ---------------------------------------------------------------------------
+# QA Round 7 (F2): JSON null — required params reject, optional params omit
+# ---------------------------------------------------------------------------
+
+
+class TestQA7JsonNull:
+    """QA Round 7 (F2): JSON null on a required str param used to be coerced
+    to the literal string "None" — search_guides({"query": null}) ran a real
+    search for the word "None" and get_device({"title": null}) looked up a
+    device literally named "None". Required params must reject null with the
+    clean family message (no network call); optional params must treat null
+    as omitted."""
+
+    def test_call_tool_null_query_rejected_cleanly_no_network(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a null query")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("search_guides", {"query": None})
+        assert "error" in result
+        assert "query must be a non-empty string" in result["error"]
+
+    def test_call_tool_null_title_rejected_cleanly_no_network(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a null title")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("get_device", {"title": None})
+        assert "error" in result
+        assert "title must be a non-empty string" in result["error"]
+
+    def test_call_tool_null_lang_omitted(self, monkeypatch):
+        seen: dict = {}
+
+        def handler(request):
+            seen["url"] = request.full_url
+            return json_response({"guideid": 1220, "title": "T", "steps": []})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_guide", {"guideid": 1220, "lang": None}
+        )
+        assert result["guideid"] == 1220
+        assert "langid" not in seen["url"]
+
+    def test_call_tool_null_device_omitted(self, monkeypatch):
+        seen: dict = {}
+
+        def handler(request):
+            seen["url"] = request.full_url
+            return json_response({"query": "battery", "results": []})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "search_guides", {"query": "battery", "device": None}
+        )
+        assert result["query"] == "battery"
+        assert "guideDevice" not in seen["url"]
+
+    def test_call_tool_null_path_means_top_level(self, monkeypatch):
+        seen: dict = {}
+
+        def handler(request):
+            seen["url"] = request.full_url
+            return json_response({"Mac": {"MacBook": None}, "Phone": None})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("browse_categories", {"path": None})
+        assert result == ["Mac", "Phone"]
+        assert seen["url"].endswith("/categories")
+
+    def test_call_tool_null_max_steps_omitted(self, monkeypatch):
+        seen: dict = {}
+
+        def handler(request):
+            seen["url"] = request.full_url
+            return json_response(
+                {
+                    "guideid": 1220,
+                    "title": "T",
+                    "steps": [
+                        {"stepid": i, "title": f"Step {i}"} for i in range(1, 4)
+                    ],
+                }
+            )
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_guide", {"guideid": 1220, "detail": "full", "max_steps": None}
+        )
+        assert len(result["steps"]) == 3
+
+
+# ---------------------------------------------------------------------------
+# QA Round 7 (F4): exact-str annotations kill the pre_parse_json escape
+# ---------------------------------------------------------------------------
+
+
+class TestQA7PreParseJsonEscape:
+    """QA Round 7 (F4): FastMCP runs json.loads() on string values whose
+    field annotation is not exactly `str`. The str|None optional params
+    (max_steps, lang, device, path) took that path, so a 5000-digit string
+    raised the Python 3.11 int-digit-limit ValueError ("Exceeds the limit
+    (4300 digits)") which bypassed the clean family messages. Every tool
+    param must be exactly-str annotated (optional params use "" as the
+    omitted sentinel) so pre_parse_json never runs on our params."""
+
+    def test_call_tool_huge_max_steps_clean_message(self, monkeypatch):
+        def handler(request):
+            raise AssertionError("no network call for a huge max_steps")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_guide",
+            {"guideid": 1220, "detail": "full", "max_steps": "1" * 5000},
+        )
+        assert "error" in result
+        message = result["error"]
+        assert "max_steps must be a positive integer" in message
+        assert "Exceeds the limit" not in message
+        assert "4300" not in message
+
+    def test_call_tool_huge_lang_clean_message(self, monkeypatch):
+        # lang takes the same pre_parse_json path; a huge numeric string
+        # must not raise the int-digit-limit ValueError.
+        def handler(request):
+            raise AssertionError("no network call for a huge lang")
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        with pytest.raises(AssertionError) as excinfo:
+            server_module.handle_call(
+                "get_guide", {"guideid": 1220, "lang": "1" * 5000}
+            )
+        message = str(excinfo.value)
+        assert "Exceeds the limit" not in message
+        assert "4300" not in message
+
+    def test_call_tool_empty_string_lang_omitted(self, monkeypatch):
+        seen: dict = {}
+
+        def handler(request):
+            seen["url"] = request.full_url
+            return json_response({"guideid": 1220, "title": "T", "steps": []})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call(
+            "get_guide", {"guideid": 1220, "lang": ""}
+        )
+        assert result["guideid"] == 1220
+        assert "langid" not in seen["url"]
+
+    def test_call_tool_empty_string_path_means_top_level(self, monkeypatch):
+        seen: dict = {}
+
+        def handler(request):
+            seen["url"] = request.full_url
+            return json_response({"Mac": {"MacBook": None}, "Phone": None})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        result = server_module.handle_call("browse_categories", {"path": ""})
+        assert result == ["Mac", "Phone"]
+        assert seen["url"].endswith("/categories")
+
+
+# ---------------------------------------------------------------------------
+# QA Round 9 (R9-3): whitespace-only optional params are omitted; padded
+# values are stripped before they reach the client
+# ---------------------------------------------------------------------------
+
+
+class TestQA9OptionalParamStripping:
+    """QA Round 9 (R9-3): lang="   " / device="   " used to reach the client
+    as whitespace-padded strings — the API silently ignored them, and a
+    future API change could silently switch languages or devices. A
+    whitespace-only optional param must be treated as omitted (no langid /
+    guideDevice on the wire) and a padded value must be stripped
+    (lang=" de " -> langid=de) before the client sees it."""
+
+    # -- whitespace-only -> omitted (wire path through handle_call) ----------
+
+    def test_whitespace_only_lang_omitted(self, client):
+        client.results["search"] = {"query": "battery", "results": []}
+        server_module.handle_call(
+            "search_guides", {"query": "battery", "lang": "   "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "search"
+        assert kwargs["lang"] is None
+
+    def test_whitespace_only_lang_not_on_wire(self, monkeypatch):
+        seen: dict = {}
+
+        def handler(request):
+            seen["url"] = request.full_url
+            return json_response({"query": "battery", "results": []})
+
+        real_client = make_mock_client(handler)
+        monkeypatch.setattr(server_module, "_client", real_client)
+
+        server_module.handle_call(
+            "search_guides", {"query": "battery", "lang": "   "}
+        )
+        assert "langid" not in seen["url"]
+        assert "guideDevice" not in seen["url"]
+
+    def test_whitespace_only_device_omitted(self, client):
+        client.results["search"] = {"query": "battery", "results": []}
+        server_module.handle_call(
+            "search_guides", {"query": "battery", "device": " \t "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "search"
+        assert kwargs["device"] is None
+
+    def test_whitespace_only_max_steps_omitted(self, client):
+        server_module.handle_call(
+            "get_guide", {"guideid": 1220, "detail": "full", "max_steps": "  "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_guide"
+        assert kwargs["max_steps"] is None
+
+    def test_whitespace_only_path_omitted(self, client):
+        client.results["get_categories"] = ["Mac", "Phone"]
+        server_module.handle_call("browse_categories", {"path": "  "})
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_categories"
+        assert args == (None,)
+
+    # -- padded values -> stripped -------------------------------------------
+
+    def test_padded_lang_stripped(self, client):
+        client.results["search"] = {"query": "battery", "results": []}
+        server_module.handle_call(
+            "search_guides", {"query": "battery", "lang": " de "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "search"
+        assert kwargs["lang"] == "de"
+
+    def test_padded_device_stripped(self, client):
+        client.results["search"] = {"query": "battery", "results": []}
+        server_module.handle_call(
+            "search_guides", {"query": "battery", "device": " iPhone 13 "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "search"
+        assert kwargs["device"] == "iPhone 13"
+
+    def test_padded_detail_stripped_to_full(self, client):
+        server_module.handle_call(
+            "get_guide", {"guideid": 1220, "detail": " full "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_guide"
+        assert kwargs["detail"] == "full"
+
+    def test_padded_media_type_stripped(self, client):
+        server_module.handle_call(
+            "get_media", {"media_id": 14056, "media_type": " images "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_media"
+        assert kwargs["media_type"] == "images"
+
+    def test_padded_path_stripped(self, client):
+        client.results["get_categories"] = ["MacBook"]
+        server_module.handle_call("browse_categories", {"path": " Mac "})
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_categories"
+        assert args == ("Mac",)
+
+    # -- direct calls (bypass pydantic; _empty_to_none must strip) -----------
+
+    def test_direct_call_padded_lang_stripped(self, client):
+        client.results["search"] = {"query": "battery", "results": []}
+        server_module.search_guides("battery", lang=" de ")
+        name, args, kwargs = client.calls[-1]
+        assert name == "search"
+        assert kwargs["lang"] == "de"
+
+    def test_direct_call_whitespace_only_device_omitted(self, client):
+        client.results["search"] = {"query": "battery", "results": []}
+        server_module.search_guides("battery", device="   ")
+        name, args, kwargs = client.calls[-1]
+        assert name == "search"
+        assert kwargs["device"] is None
+
+    # -- coercer units --------------------------------------------------------
+
+    def test_empty_to_none_strips_and_omits_whitespace(self):
+        assert server_module._empty_to_none("") is None
+        assert server_module._empty_to_none("   ") is None
+        assert server_module._empty_to_none(" de ") == "de"
+        assert server_module._empty_to_none(None) is None
+        # Non-strings (direct-call ints, e.g. max_steps=3) pass through.
+        assert server_module._empty_to_none(3) == 3
+
+    def test_coerce_string_strips_whitespace(self):
+        assert server_module._coerce_string(" de ") == "de"
+        assert server_module._coerce_string("   ") == ""
+        assert server_module._coerce_string("iPhone 13") == "iPhone 13"
+
+
+# ---------------------------------------------------------------------------
+# QA Round 10 (R10-1): null/whitespace-only values for the optional params
+# WITH defaults fall back to the default (omission semantics)
+# ---------------------------------------------------------------------------
+
+
+class TestQA10OptionalWithDefaultParams:
+    """QA Round 10 (R10-1): detail/media_type/doctypes/limit are optional
+    params WITH defaults, so a null or whitespace-only value means
+    "omitted" — it must fall back to the declared default ("summary" /
+    "images" / "guide" / "20") before validation, exactly like the
+    optional params without defaults (lang/device/max_steps/path) fall
+    back to None. Null used to hard-error: get_guide({detail: null}) ->
+    "detail must be 'summary' or 'full'", get_media({media_type: null}) ->
+    "media_type must be one of: ...", search_guides({doctypes: null}) ->
+    "doctypes must be one or more of: ...", and get_user({limit: null,
+    include_guides: true}) -> "limit must be a positive integer, got ''"."""
+
+    # -- detail (get_guide) ------------------------------------------------
+
+    def test_call_tool_null_detail_falls_back_to_summary(self, client):
+        server_module.handle_call(
+            "get_guide", {"guideid": 1220, "detail": None}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_guide"
+        assert kwargs["detail"] == "summary"
+
+    def test_call_tool_whitespace_detail_falls_back_to_summary(self, client):
+        server_module.handle_call(
+            "get_guide", {"guideid": 1220, "detail": "   "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_guide"
+        assert kwargs["detail"] == "summary"
+
+    def test_direct_call_null_detail_falls_back_to_summary(self, client):
+        # Direct calls bypass validate_args, so the coercer sees raw None.
+        server_module.get_guide(1220, detail=None)
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_guide"
+        assert kwargs["detail"] == "summary"
+
+    # -- media_type (get_media) --------------------------------------------
+
+    def test_call_tool_null_media_type_falls_back_to_images(self, client):
+        server_module.handle_call(
+            "get_media", {"media_id": 14056, "media_type": None}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_media"
+        assert kwargs["media_type"] == "images"
+
+    def test_call_tool_whitespace_media_type_falls_back_to_images(self, client):
+        server_module.handle_call(
+            "get_media", {"media_id": 14056, "media_type": " \t "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_media"
+        assert kwargs["media_type"] == "images"
+
+    def test_direct_call_whitespace_media_type_falls_back_to_images(
+        self, client
+    ):
+        server_module.get_media(14056, media_type="   ")
+        name, args, kwargs = client.calls[-1]
+        assert name == "get_media"
+        assert kwargs["media_type"] == "images"
+
+    # -- doctypes (search_guides) ------------------------------------------
+
+    def test_call_tool_null_doctypes_falls_back_to_guide(self, client):
+        client.results["search"] = {"query": "battery", "results": []}
+        server_module.handle_call(
+            "search_guides", {"query": "battery", "doctypes": None}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "search"
+        assert kwargs["doctypes"] == "guide"
+
+    def test_call_tool_whitespace_doctypes_falls_back_to_guide(self, client):
+        client.results["search"] = {"query": "battery", "results": []}
+        server_module.handle_call(
+            "search_guides", {"query": "battery", "doctypes": "  "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "search"
+        assert kwargs["doctypes"] == "guide"
+
+    # -- limit (get_user, include_guides=true) -----------------------------
+
+    def test_call_tool_null_limit_defaults_to_20(self, client):
+        server_module.handle_call(
+            "get_user", {"user_id": 1, "include_guides": True, "limit": None}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "list_user_guides"
+        assert kwargs["limit"] == "20"
+
+    def test_call_tool_whitespace_limit_defaults_to_20(self, client):
+        server_module.handle_call(
+            "get_user", {"user_id": 1, "include_guides": True, "limit": "  "}
+        )
+        name, args, kwargs = client.calls[-1]
+        assert name == "list_user_guides"
+        assert kwargs["limit"] == "20"
+
+    def test_call_tool_null_limit_without_guides_still_works(self, client):
+        # limit is only consumed when include_guides is true; a null limit
+        # with include_guides false must not error (it never reaches the
+        # client), and no guides fetch may happen.
+        result = server_module.handle_call(
+            "get_user", {"user_id": 1, "include_guides": False, "limit": None}
+        )
+        assert result["username"] == "kimbo"
+        assert client.calls[-1][0] == "get_user"
+
+    # -- coercer unit -------------------------------------------------------
+
+    def test_empty_to_default_falls_back_and_strips(self):
+        assert server_module._empty_to_default("", "summary") == "summary"
+        assert server_module._empty_to_default("   ", "guide") == "guide"
+        assert server_module._empty_to_default(None, "images") == "images"
+        assert server_module._empty_to_default(" full ", "summary") == "full"
+        assert server_module._empty_to_default("videos", "images") == "videos"
+        # Non-strings (direct-call ints, e.g. limit=5) pass through.
+        assert server_module._empty_to_default(5, "20") == 5
+
+
+# ---------------------------------------------------------------------------
+# R-9: transport error — clean isError result, stderr-clean, process alive
+# ---------------------------------------------------------------------------
+
+
+def test_transport_error_is_clean_iserror_result(monkeypatch, capsys):
+    """R-9: a transport error (urllib.error.URLError) through the real
+    handle_call dispatch must produce a clean {"error": "<Prefix> failed:
+    <msg>"} result — never a traceback leak on stderr, never a crash."""
+
+    def handler(request):
+        raise urllib.error.URLError("down")
+
+    real_client = make_mock_client(handler)
+    monkeypatch.setattr(server_module, "_client", real_client)
+
+    result = server_module.handle_call("get_guide", {"guideid": 1220})
+    # The compact {"error": "<Prefix> failed: <msg>"} result must embed the
+    # transport reason ("down") under the family prefix, with no traceback.
+    assert isinstance(result, dict) and list(result) == ["error"]
+    assert result["error"].startswith("Guide lookup failed: ")
+    assert "down" in result["error"]
+    assert "Traceback" not in result["error"]
+    assert 'File "' not in result["error"]
+    # stderr must be clean — no traceback leaked
+    captured = capsys.readouterr()
+    assert captured.err == ""

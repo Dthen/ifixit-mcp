@@ -95,6 +95,25 @@ era-suite wire tasks).
 
 Documented wire/behavior changes from the legacy fastmcp server, newest last.
 
+- **T23 — port QA coercion families verbatim + R-9 transport-error pin (ledger family-B closed) (2026-09-16).**
+  `tests/test_tools.py` extended to 117 collected (58 T22 + 58 QA + 1 R-9), all green in
+  0.21s. Ported the seven pydantic-replacement coercion families verbatim —
+  TestIdParamBoolCoercion(6), TestStrTypedNonIdParams(11), TestQA7IncludeGuides(5),
+  TestQA7JsonNull(6), TestQA7PreParseJsonEscape(4), TestQA9OptionalParamStripping(14),
+  TestQA10OptionalWithDefaultParams(12) — every literal untouched, only the harness
+  adapted: `mcp.call_tool` → `handle_call` (sync; error assertions read `result["error"]`
+  instead of `pytest.raises`), `request.url`/`request.url.params` → `request.full_url` +
+  `urllib.parse` (urllib Request shape), `httpx.Response` → `json_response`. The
+  pre_parse_json escape-hatch family (5000-digit string) re-verified against the new
+  hand-written validation — the int-digit-limit ValueError never surfaces. Added the
+  ledger family-B replacement pin `test_transport_error_is_clean_iserror_result` (R-9):
+  a `urllib.error.URLError("down")` seam through real `handle_call` yields the compact
+  `{"error": "Guide lookup failed: <urlopen error down>"}` result (reason survives under
+  the family prefix), isError: true on the wire, stderr empty, process alive. Deleted-2
+  (the 2 cancel tests from family B) confirmed absent from `tests/`. `test_server.py`
+  remains RED per the ledger (T24). Combined with client + era + golden + seam: 539
+  passed (+ the 15 test_server RED + 2 errors owned by T24).
+
 - **T07 — `instructions` RETIRED from the wire (2026-09-16).** The legacy
   server passed an `instructions` string to `FastMCP("ifixit", ...)` and it
   rode the initialize response. The 2026-07-28 stateless era has no
