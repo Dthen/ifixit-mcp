@@ -1777,7 +1777,7 @@ async def test_get_guide_summary_strips_raw_comment_flags_fields() -> None:
     assert data["conclusion_text"] == "Conclusion\nDone!"
 
 
-async def test_get_guide_summary_non_string_rendered_keys_omitted() -> None:
+def test_get_guide_summary_non_string_rendered_keys_omitted() -> None:
     # QA Round 13 (R13-6): a null (or any non-string) *_rendered value
     # has no text to convert — it must be OMITTED entirely, never passed
     # through still named *_rendered (a key that promises HTML), and
@@ -1785,9 +1785,9 @@ async def test_get_guide_summary_non_string_rendered_keys_omitted() -> None:
     payload = _full_guide_payload()
     payload["introduction_rendered"] = None
     payload["conclusion_rendered"] = 123
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_guide(1220)
+    data = ac.get_guide(1220)
 
     assert "introduction_rendered" not in data
     assert "conclusion_rendered" not in data
@@ -1795,19 +1795,19 @@ async def test_get_guide_summary_non_string_rendered_keys_omitted() -> None:
     assert "conclusion_text" not in data
 
 
-async def test_get_guide_summary_large_rendered_field_completes_quickly() -> None:
+def test_get_guide_summary_large_rendered_field_completes_quickly() -> None:
     # QA Round 11 (F11-1, HIGH): a 100KB rendered field of unclosed tag
     # openings used to take >120s in _html_to_text (O(n²) backtracking),
-    # freezing the whole server for every client. End-to-end via
-    # MockTransport, the sanitizer must stay linear: the wall-clock bound
-    # is generous (<5s) so slow CI boxes don't flake, while a quadratic
-    # regression would take minutes and fail loudly.
+    # freezing the whole server for every client. End-to-end via the
+    # sanitizer must stay linear: the wall-clock bound is generous (<5s)
+    # so slow CI boxes don't flake, while a quadratic regression would
+    # take minutes and fail loudly.
     payload = _full_guide_payload()
     payload["introduction_rendered"] = "<a" * 50000  # 100KB
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
     start = time.monotonic()
-    data = await ac.get_guide(1220)
+    data = ac.get_guide(1220)
     elapsed = time.monotonic() - start
 
     assert elapsed < 5.0, (
@@ -1835,10 +1835,10 @@ async def test_get_guide_full_keeps_steps_with_text() -> None:
     assert data["flags"] == ["GUIDE_USER_CONTRIBUTED"]
 
 
-async def test_get_guide_full_strips_raw_and_converts_html_to_text() -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_full_guide_payload()))
+def test_get_guide_full_strips_raw_and_converts_html_to_text() -> None:
+    ac = _client_with(lambda r: json_response(_full_guide_payload()))
 
-    data = await ac.get_guide(1220, detail="full")
+    data = ac.get_guide(1220, detail="full")
 
     # *_raw fields are stripped everywhere (top level and step lines).
     assert "introduction_raw" not in data
@@ -1856,16 +1856,16 @@ async def test_get_guide_full_strips_raw_and_converts_html_to_text() -> None:
     assert "text_rendered" not in data["steps"][0]["lines"][0]
 
 
-async def test_get_guide_full_non_string_rendered_keys_omitted() -> None:
+def test_get_guide_full_non_string_rendered_keys_omitted() -> None:
     # QA Round 13 (R13-6): non-string *_rendered values (null, numbers,
     # objects) in full mode are omitted entirely — including nested step
     # lines — never kept under the HTML-promising *_rendered name.
     payload = _full_guide_payload()
     payload["introduction_rendered"] = None
     payload["steps"][0]["lines"][0]["text_rendered"] = 123
-    ac = _client_with(lambda r: httpx.Response(200, json=payload))
+    ac = _client_with(lambda r: json_response(payload))
 
-    data = await ac.get_guide(1220, detail="full")
+    data = ac.get_guide(1220, detail="full")
 
     assert "introduction_rendered" not in data
     assert "introduction_text" not in data
@@ -3546,15 +3546,15 @@ async def test_get_media_cached_for_ttl_hour() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_get_user_returns_profile_with_sanitized_about() -> None:
+def test_get_user_returns_profile_with_sanitized_about() -> None:
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        return httpx.Response(200, json=_user_profile_payload())
+    def handler(request):
+        seen["url"] = request.full_url
+        return json_response(_user_profile_payload())
 
     ac = _client_with(handler)
-    data = await ac.get_user(1)
+    data = ac.get_user(1)
 
     assert "/users/1" in seen["url"]
     # HTML hygiene: about_rendered is converted to plain-text about_text,
@@ -3573,7 +3573,7 @@ async def test_get_user_returns_profile_with_sanitized_about() -> None:
     assert data["badge_counts"]["total"] == 17
 
 
-async def test_get_user_html_bearing_about_rendered_becomes_plain_text() -> None:
+def test_get_user_html_bearing_about_rendered_becomes_plain_text() -> None:
     # A messier about_rendered (block tags, entities, imageBox div with an
     # onclick img) must come back as clean plain text with no tags or
     # entities, and the wiki-markup about_raw must not survive.
@@ -3585,11 +3585,8 @@ async def test_get_user_html_bearing_about_rendered_becomes_plain_text() -> None
     )
     payload["about_raw"] = "[image|12345|size=medium]"
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=payload)
-
-    ac = _client_with(handler)
-    data = await ac.get_user(1)
+    ac = _client_with(lambda r: json_response(payload))
+    data = ac.get_user(1)
 
     assert data["about_text"] == "Hello\nworld & friends\none\ntwo"
     assert "<" not in data["about_text"]
