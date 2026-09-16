@@ -2088,12 +2088,10 @@ async def test_get_user_rejects_overlong_numeric_string_cleanly() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_list_guides_returns_list_of_summaries() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[_guide_summary(1), _guide_summary(2)])
+def test_list_guides_returns_list_of_summaries() -> None:
+    ac = _client_with(lambda r: json_response([_guide_summary(1), _guide_summary(2)]))
 
-    ac = _client_with(handler)
-    data = await ac.list_guides()
+    data = ac.list_guides()
 
     assert isinstance(data, list)
     assert len(data) == 2
@@ -2103,45 +2101,51 @@ async def test_list_guides_returns_list_of_summaries() -> None:
     assert "revisionid" in data[0]  # summaries are returned as-is
 
 
-async def test_list_guides_passes_filter_offset_limit_params() -> None:
+def test_list_guides_passes_filter_offset_limit_params() -> None:
+    from urllib.parse import parse_qs, urlparse
+
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=[])
+    def handler(request):
+        seen["params"] = parse_qs(urlparse(request.full_url).query)
+        return json_response([])
 
     ac = _client_with(handler)
-    await ac.list_guides(filter_type="repair", offset=40, limit=50)
+    ac.list_guides(filter_type="repair", offset=40, limit=50)
 
-    assert seen["params"]["filter"] == "repair"
-    assert seen["params"]["offset"] == "40"
-    assert seen["params"]["limit"] == "50"
+    assert seen["params"]["filter"] == ["repair"]
+    assert seen["params"]["offset"] == ["40"]
+    assert seen["params"]["limit"] == ["50"]
 
 
-async def test_list_guides_defaults_offset_and_limit() -> None:
+def test_list_guides_defaults_offset_and_limit() -> None:
+    from urllib.parse import parse_qs, urlparse
+
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=[])
+    def handler(request):
+        seen["params"] = parse_qs(urlparse(request.full_url).query)
+        return json_response([])
 
     ac = _client_with(handler)
-    await ac.list_guides()
-    assert seen["params"]["offset"] == "0"
-    assert seen["params"]["limit"] == "20"
+    ac.list_guides()
+    assert seen["params"]["offset"] == ["0"]
+    assert seen["params"]["limit"] == ["20"]
     assert "filter" not in seen["params"]
 
 
-async def test_list_guides_modified_since_param_passthrough() -> None:
+def test_list_guides_modified_since_param_passthrough() -> None:
+    from urllib.parse import parse_qs, urlparse
+
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=[])
+    def handler(request):
+        seen["params"] = parse_qs(urlparse(request.full_url).query)
+        return json_response([])
 
     ac = _client_with(handler)
-    await ac.list_guides(modified_since="2024-01-01T00:00:00Z")
-    assert seen["params"]["modifiedSince"] == "2024-01-01T00:00:00Z"
+    ac.list_guides(modified_since="2024-01-01T00:00:00Z")
+    assert seen["params"]["modifiedSince"] == ["2024-01-01T00:00:00Z"]
 
 
 @pytest.mark.parametrize(
@@ -2151,11 +2155,11 @@ async def test_list_guides_modified_since_param_passthrough() -> None:
         ("modified_since", {"modified_since": "x" * 100_001}),
     ],
 )
-async def test_list_guides_rejects_overlong_params(field, kwargs) -> None:
+def test_list_guides_rejects_overlong_params(field, kwargs) -> None:
     # QA Round 14 (F14-3): filter_type/modified_since were uncapped — the
     # same InvalidURL escape as get_guide's lang. Both must fail cleanly
     # with the cap message naming the field, before any network IO.
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         raise AssertionError("no network call for an overlong param")
 
     ac = _client_with(handler)
@@ -2163,45 +2167,42 @@ async def test_list_guides_rejects_overlong_params(field, kwargs) -> None:
         ValueError,
         match=rf"{field} exceeds maximum length of 100000 characters",
     ):
-        await ac.list_guides(**kwargs)
+        ac.list_guides(**kwargs)
 
 
 @pytest.mark.parametrize("bad", [0, -1, 201, 20.5, "20", True, None])
-async def test_list_guides_rejects_invalid_limit(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=[]))
+def test_list_guides_rejects_invalid_limit(bad) -> None:
+    ac = _client_with(lambda r: json_response([]))
     with pytest.raises(ValueError, match="limit"):
-        await ac.list_guides(limit=bad)
+        ac.list_guides(limit=bad)
 
 
 @pytest.mark.parametrize("bad", [-1, -100, 1.5, "0", True, None])
-async def test_list_guides_rejects_invalid_offset(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=[]))
+def test_list_guides_rejects_invalid_offset(bad) -> None:
+    ac = _client_with(lambda r: json_response([]))
     with pytest.raises(ValueError, match="offset"):
-        await ac.list_guides(offset=bad)
+        ac.list_guides(offset=bad)
 
 
-async def test_list_guides_not_cached() -> None:
+def test_list_guides_not_cached() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=[_guide_summary(call_count)])
+        return json_response([_guide_summary(call_count)])
 
     ac = _client_with(handler)
-    await ac.list_guides()
-    await ac.list_guides()
+    ac.list_guides()
+    ac.list_guides()
     assert call_count == 2  # paginated list endpoint is never cached
     assert len(ac._cache) == 0
 
 
-async def test_list_guides_rejects_non_list_response() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"guides": []})
-
-    ac = _client_with(handler)
+def test_list_guides_rejects_non_list_response() -> None:
+    ac = _client_with(lambda r: json_response({"guides": []}))
     with pytest.raises(ValueError, match="Unexpected API response format"):
-        await ac.list_guides()
+        ac.list_guides()
 
 
 # ---------------------------------------------------------------------------
