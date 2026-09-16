@@ -2073,11 +2073,11 @@ def test_get_guide_rejects_overlong_lang() -> None:
         ac.get_guide(1220, lang="L" * 100_001)
 
 
-async def test_get_user_rejects_overlong_numeric_string_cleanly() -> None:
+def test_get_user_rejects_overlong_numeric_string_cleanly() -> None:
     # Same digit-limit hardening on the other id validator (R5-3b).
-    ac = _client_with(lambda r: httpx.Response(200, json={"userid": 1}))
+    ac = _client_with(lambda r: json_response({"userid": 1}))
     with pytest.raises(ValueError) as exc_info:
-        await ac.get_user("9" * 5000)
+        ac.get_user("9" * 5000)
     message = str(exc_info.value)
     assert "user_id must be a positive integer" in message
     assert "Exceeds the limit" not in message
@@ -3393,15 +3393,15 @@ def _user_profile_payload(user_id: int = 1) -> dict:
 # ---------------------------------------------------------------------------
 
 
-async def test_get_media_returns_cdn_url_dict() -> None:
+def test_get_media_returns_cdn_url_dict() -> None:
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        return httpx.Response(200, json=_media_payload())
+    def handler(request):
+        seen["url"] = request.full_url
+        return json_response(_media_payload())
 
     ac = _client_with(handler)
-    data = await ac.get_media(14056)
+    data = ac.get_media(14056)
 
     assert "/media/images/14056" in seen["url"]
     assert isinstance(data, dict)
@@ -3415,84 +3415,84 @@ async def test_get_media_returns_cdn_url_dict() -> None:
 
 
 @pytest.mark.parametrize("bad", ["junk", "Images", "IMAGE", "image", "", None, 42])
-async def test_get_media_rejects_invalid_media_type(bad) -> None:
+def test_get_media_rejects_invalid_media_type(bad) -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_media_payload())
+        return json_response(_media_payload())
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="media_type"):
-        await ac.get_media(14056, media_type=bad)
+        ac.get_media(14056, media_type=bad)
     assert call_count == 0  # rejected before any network IO
 
 
 @pytest.mark.parametrize("media_type", ["images", "videos", "documents"])
-async def test_get_media_accepts_all_media_types(media_type) -> None:
+def test_get_media_accepts_all_media_types(media_type) -> None:
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        return httpx.Response(200, json=_media_payload())
+    def handler(request):
+        seen["url"] = request.full_url
+        return json_response(_media_payload())
 
     ac = _client_with(handler)
-    await ac.get_media(14056, media_type=media_type)
+    ac.get_media(14056, media_type=media_type)
     assert f"/media/{media_type}/14056" in seen["url"]
 
 
 @pytest.mark.parametrize(
     "bad", [0, -5, 1.5, "abc", "12x", "-3", "", "  ", None, True, "²"]
 )
-async def test_get_media_rejects_invalid_media_id(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_media_payload()))
+def test_get_media_rejects_invalid_media_id(bad) -> None:
+    ac = _client_with(lambda r: json_response(_media_payload()))
     with pytest.raises(ValueError, match="media_id"):
-        await ac.get_media(bad)
+        ac.get_media(bad)
 
 
-async def test_get_media_403_raises_media_not_accessible() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, json={"message": "Forbidden"})
+def test_get_media_403_raises_media_not_accessible() -> None:
+    def handler(request):
+        return json_response({"message": "Forbidden"}, status_code=403)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Media not accessible"):
-        await ac.get_media(14056)
+        ac.get_media(14056)
 
 
-async def test_get_media_forbidden_sentinel_translated(monkeypatch) -> None:
+def test_get_media_forbidden_sentinel_translated(monkeypatch) -> None:
     # The translation keys off the ForbiddenError sentinel, not string
     # equality on the message (QA finding).
     ac = IfixitClient(min_request_interval=0)
 
-    async def fake_get(path, params=None, cache_ttl=TTL_HOUR):
+    def fake_get(path, params=None, cache_ttl=TTL_HOUR):
         raise ForbiddenError("forbidden")
 
     monkeypatch.setattr(ac, "get", fake_get)
     with pytest.raises(ValueError, match="Media not accessible"):
-        await ac.get_media(14056)
+        ac.get_media(14056)
 
 
-async def test_get_media_404_raises_media_not_found() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"message": "Media not found"})
+def test_get_media_404_raises_media_not_found() -> None:
+    def handler(request):
+        return json_response({"message": "Media not found"}, status_code=404)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="Media not found: 999999"):
-        await ac.get_media(999999)
+        ac.get_media(999999)
 
 
-async def test_get_media_cached_for_ttl_hour() -> None:
+def test_get_media_cached_for_ttl_hour() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_media_payload())
+        return json_response(_media_payload())
 
     ac = _client_with(handler)
-    first = await ac.get_media(14056)
-    second = await ac.get_media("14056")  # numeric string, same key
+    first = ac.get_media(14056)
+    second = ac.get_media("14056")  # numeric string, same key
     assert first == second
     assert call_count == 1  # TTL_HOUR cache served the second call
 
@@ -3556,32 +3556,32 @@ def test_get_user_html_bearing_about_rendered_becomes_plain_text() -> None:
 @pytest.mark.parametrize(
     "bad", [0, -5, 1.5, "abc", "12x", "-3", "", "  ", None, True, "²"]
 )
-async def test_get_user_rejects_invalid_user_id(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=_user_profile_payload()))
+def test_get_user_rejects_invalid_user_id(bad) -> None:
+    ac = _client_with(lambda r: json_response(_user_profile_payload()))
     with pytest.raises(ValueError, match="user_id"):
-        await ac.get_user(bad)
+        ac.get_user(bad)
 
 
-async def test_get_user_404_raises_user_not_found() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"message": "User not found"})
+def test_get_user_404_raises_user_not_found() -> None:
+    def handler(request):
+        return json_response({"message": "User not found"}, status_code=404)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="User not found: 999999"):
-        await ac.get_user(999999)
+        ac.get_user(999999)
 
 
-async def test_get_user_cached_ttl_30min() -> None:
+def test_get_user_cached_ttl_30min() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=_user_profile_payload())
+        return json_response(_user_profile_payload())
 
     ac = _client_with(handler)
-    await ac.get_user(1)
-    await ac.get_user(1)
+    ac.get_user(1)
+    ac.get_user(1)
     assert call_count == 1  # TTL_30MIN cache served the second call
 
 
@@ -3590,92 +3590,95 @@ async def test_get_user_cached_ttl_30min() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_list_user_guides_returns_guide_summaries() -> None:
+def test_list_user_guides_returns_guide_summaries() -> None:
+    from urllib.parse import parse_qs, urlparse
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=[_guide_summary(1), _guide_summary(2)])
+    def handler(request):
+        seen["url"] = request.full_url
+        seen["params"] = parse_qs(urlparse(request.full_url).query)
+        return json_response([_guide_summary(1), _guide_summary(2)])
 
     ac = _client_with(handler)
-    data = await ac.list_user_guides(1)
+    data = ac.list_user_guides(1)
 
     assert "/users/1/guides" in seen["url"]
-    assert seen["params"]["offset"] == "0"
-    assert seen["params"]["limit"] == "20"
+    assert seen["params"]["offset"] == ["0"]
+    assert seen["params"]["limit"] == ["20"]
     assert isinstance(data, list)
     assert len(data) == 2
     assert data[0]["guideid"] == 1  # summaries passed through as-is
 
 
-async def test_list_user_guides_passes_offset_limit_params() -> None:
+def test_list_user_guides_passes_offset_limit_params() -> None:
+    from urllib.parse import parse_qs, urlparse
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=[])
+    def handler(request):
+        seen["params"] = parse_qs(urlparse(request.full_url).query)
+        return json_response([])
 
     ac = _client_with(handler)
-    await ac.list_user_guides(1, offset=40, limit=50)
-    assert seen["params"]["offset"] == "40"
-    assert seen["params"]["limit"] == "50"
+    ac.list_user_guides(1, offset=40, limit=50)
+    assert seen["params"]["offset"] == ["40"]
+    assert seen["params"]["limit"] == ["50"]
 
 
 @pytest.mark.parametrize("bad", [0, -1, 201, 20.5, True, None])
-async def test_list_user_guides_rejects_invalid_limit(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=[]))
+def test_list_user_guides_rejects_invalid_limit(bad) -> None:
+    ac = _client_with(lambda r: json_response([]))
     with pytest.raises(ValueError, match="limit"):
-        await ac.list_user_guides(1, limit=bad)
+        ac.list_user_guides(1, limit=bad)
 
 
-async def test_list_user_guides_accepts_numeric_string_limit() -> None:
+def test_list_user_guides_accepts_numeric_string_limit() -> None:
     # QA Round 6 (F1): the get_user tool str-types limit, so the client
     # must accept numeric strings ("5") and convert them like ints.
+    from urllib.parse import parse_qs, urlparse
     seen: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["params"] = request.url.params
-        return httpx.Response(200, json=[])
+    def handler(request):
+        seen["params"] = parse_qs(urlparse(request.full_url).query)
+        return json_response([])
 
     ac = _client_with(handler)
-    await ac.list_user_guides(1, limit="5")
-    assert seen["params"]["limit"] == "5"
+    ac.list_user_guides(1, limit="5")
+    assert seen["params"]["limit"] == ["5"]
 
 
 @pytest.mark.parametrize("bad", [-1, -100, 1.5, "0", True, None])
-async def test_list_user_guides_rejects_invalid_offset(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=[]))
+def test_list_user_guides_rejects_invalid_offset(bad) -> None:
+    ac = _client_with(lambda r: json_response([]))
     with pytest.raises(ValueError, match="offset"):
-        await ac.list_user_guides(1, offset=bad)
+        ac.list_user_guides(1, offset=bad)
 
 
 @pytest.mark.parametrize("bad", [0, "abc", True, "²"])
-async def test_list_user_guides_rejects_invalid_user_id(bad) -> None:
-    ac = _client_with(lambda r: httpx.Response(200, json=[]))
+def test_list_user_guides_rejects_invalid_user_id(bad) -> None:
+    ac = _client_with(lambda r: json_response([]))
     with pytest.raises(ValueError, match="user_id"):
-        await ac.list_user_guides(bad)
+        ac.list_user_guides(bad)
 
 
-async def test_list_user_guides_404_raises_user_not_found() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"message": "User not found"})
+def test_list_user_guides_404_raises_user_not_found() -> None:
+    def handler(request):
+        return json_response({"message": "User not found"}, status_code=404)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="User not found: 999999"):
-        await ac.list_user_guides(999999)
+        ac.list_user_guides(999999)
 
 
-async def test_list_user_guides_not_cached() -> None:
+def test_list_user_guides_not_cached() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json=[_guide_summary(call_count)])
+        return json_response([_guide_summary(call_count)])
 
     ac = _client_with(handler)
-    await ac.list_user_guides(1)
-    await ac.list_user_guides(1)
+    ac.list_user_guides(1)
+    ac.list_user_guides(1)
     assert call_count == 2  # paginated list endpoint is never cached
     assert len(ac._cache) == 0
