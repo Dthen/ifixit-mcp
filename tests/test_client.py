@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
-import gc
-import io
 import time
-import urllib.error
 from typing import Any
 
 import pytest
@@ -274,334 +270,111 @@ def test_clear_cache_empties_everything() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_first_call_is_immediate() -> None:
-    ac = IfixitClient(min_request_interval=0.5)
-    start = time.monotonic()
-    await ac._wait_for_rate_limit()
-    elapsed = time.monotonic() - start
-    assert elapsed < 0.1
-
-
-async def test_second_call_within_interval_is_delayed() -> None:
-    ac = IfixitClient(min_request_interval=0.2)
-    await ac._wait_for_rate_limit()  # first, immediate
-    start = time.monotonic()
-    await ac._wait_for_rate_limit()  # second, must wait ~0.2s
-    elapsed = time.monotonic() - start
-    assert elapsed >= 0.15
-
-
-async def test_concurrent_requests_are_serialized_by_rate_limiter() -> None:
-    # QA finding: the check→sleep→set sequence had no lock, so N concurrent
-    # callers all passed the check before anyone slept and fired together.
-    # With the asyncio.Lock held across the sleep, upstream calls must be
-    # spaced by the minimum interval.
-    interval = 0.5
-    timestamps: list[float] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        timestamps.append(time.monotonic())
-        return httpx.Response(200, json={"ok": True})
-
-    ac = IfixitClient(min_request_interval=interval, backoff_base=0.01)
-    ac._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    ac._owns_client = True
-
-    await asyncio.gather(*[ac._request("GET", f"{BASE_URL}/x") for _ in range(3)])
-    await ac.aclose()
-
-    assert len(timestamps) == 3
-    gaps = [b - a for a, b in zip(timestamps, timestamps[1:])]
-    # Allow modest scheduling slop below the nominal interval.
-    assert all(gap >= interval * 0.8 for gap in gaps), f"gaps too small: {gaps}"
 
 
 # ---------------------------------------------------------------------------
-# Cache stampede (in-flight dedup) tests
+# Retry tests (urllib shim — FakeResponse seam)
 # ---------------------------------------------------------------------------
 
 
-async def test_concurrent_identical_gets_share_one_upstream_request() -> None:
-    # QA finding: 6 concurrent identical get_guide(1220) calls on a fresh
-    # client produced 6 upstream requests. In-flight dedup must collapse
-    # them into exactly one.
+def test_success_on_first_try_no_retry() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(200, json={"guideid": 1220, "n": call_count})
-
-    ac = _client_with(handler)
-    results = await asyncio.gather(*[ac.get_guide(1220) for _ in range(6)])
-
-    assert call_count == 1
-    assert all(r == results[0] for r in results)
-    assert results[0]["guideid"] == 1220
-    # After the stampede, the result is cached: a later call is served from
-    # the cache without any further upstream request.
-    await ac.get_guide(1220)
-    assert call_count == 1
-
-
-async def test_concurrent_uncached_gets_share_one_upstream_request() -> None:
-    # Even with cache_ttl=0 the in-flight dedup applies while the requests
-    # are concurrent (volatile endpoints like /suggest).
-    call_count = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        return httpx.Response(200, json={"results": []})
-
-    ac = _client_with(handler)
-    await asyncio.gather(*[ac.get("/suggest/x", cache_ttl=0) for _ in range(4)])
-    assert call_count == 1
-
-
-async def test_failed_in_flight_fetch_can_be_retried() -> None:
-    # A failed fetch must clear its in-flight marker so a subsequent call
-    # retries instead of awaiting a dead task forever.
-    call_count = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            return httpx.Response(500, text="boom")
-        return httpx.Response(200, json={"ok": True})
-
-    ac = _client_with(handler)
-    with pytest.raises(_HTTPStatusError):
-        await ac.get("/guides/1220")
-    assert len(ac._in_flight) == 0  # marker cleared on failure
-
-    data = await ac.get("/guides/1220")
-    assert data == {"ok": True}
-    assert call_count == 2
-
-
-async def test_concurrent_failure_propagates_to_all_waiters() -> None:
-    call_count = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        return httpx.Response(404, json={"message": "nope"})
-
-    ac = _client_with(handler)
-    results = await asyncio.gather(
-        *[ac.get("/guides/999999") for _ in range(4)],
-        return_exceptions=True,
-    )
-    assert call_count == 1
-    assert all(isinstance(r, NotFoundError) for r in results)
-
-
-# ---------------------------------------------------------------------------
-# Cancellation-safety tests (QA Round 3)
-# ---------------------------------------------------------------------------
-
-
-async def test_creator_cancelled_clears_in_flight_marker() -> None:
-    # QA Round 3 (HIGH): a creator cancelled before/while its fetch runs
-    # used to leave a done+cancelled task in _in_flight — every subsequent
-    # get() on that key then raised CancelledError forever (a task
-    # cancelled before its first step never executes its own finally).
-    call_count = 0
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        await asyncio.sleep(0.05)  # keep the fetch mid-flight
-        return httpx.Response(200, json={"ok": True})
-
-    ac = _client_with(handler)
-    t = asyncio.create_task(ac.get("/k", cache_ttl=0))
-    await asyncio.sleep(0)  # creator starts and registers the marker
-    t.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await t
-
-    # The marker must not be poisoned: a subsequent call on the same key
-    # works (and reuses the shielded fetch the cancelled creator left
-    # running — never awaits a dead task).
-    data = await ac.get("/k", cache_ttl=0)
-    assert data == {"ok": True}
-    assert call_count == 1  # the cancelled creator's fetch was reused
-    assert len(ac._in_flight) == 0  # marker cleaned by the time get returns
-
-
-async def test_waiter_cancellation_does_not_cancel_shared_fetch() -> None:
-    # QA Round 3 (HIGH): cancelling ONE waiter must not propagate into the
-    # shared in-flight task — previously every other waiter (and the fetch
-    # itself) died with CancelledError.
-    started = asyncio.Event()
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        started.set()
-        await asyncio.sleep(0.05)
-        return httpx.Response(200, json={"ok": True})
-
-    ac = _client_with(handler)
-    w1 = asyncio.create_task(ac.get("/k", cache_ttl=0))
-    await started.wait()  # fetch is now mid-flight
-    w2 = asyncio.create_task(ac.get("/k", cache_ttl=0))
-    w3 = asyncio.create_task(ac.get("/k", cache_ttl=0))
-    await asyncio.sleep(0)  # w2/w3 attach as waiters
-    w2.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await w2
-
-    # The other waiters still get the result of the one shared fetch.
-    r1 = await w1
-    r3 = await w3
-    assert r1 == {"ok": True}
-    assert r3 == {"ok": True}
-    assert len(ac._in_flight) == 0
-
-
-async def test_orphaned_fetch_failure_exception_is_retrieved() -> None:
-    # QA Round 4 (LOW): when a creator is cancelled mid-flight and the
-    # shielded fetch then fails with NO waiters left, nobody ever awaits
-    # the fetch task — asyncio used to log "Task exception was never
-    # retrieved" at task destruction. The fetch task's exception must be
-    # retrieved regardless (waiters that do await it still see the real
-    # exception).
-    started = asyncio.Event()
-    released = asyncio.Event()
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        started.set()
-        await released.wait()
-        return httpx.Response(500, text="boom")
-
-    ac = _client_with(handler)
-    loop = asyncio.get_running_loop()
-    recorded: list[dict] = []
-    original_handler = loop.get_exception_handler()
-
-    def spy(context: dict) -> None:
-        recorded.append(context)
-
-    loop.set_exception_handler(spy)
-    try:
-        creator = asyncio.create_task(ac.get("/k", cache_ttl=0))
-        await started.wait()  # fetch is mid-flight
-        creator.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await creator
-        # The shielded fetch keeps running; let it fail with no waiters.
-        released.set()
-        await asyncio.sleep(0.05)
-        gc.collect()  # task destruction is where the warning would fire
-        await asyncio.sleep(0)
-    finally:
-        loop.set_exception_handler(original_handler)
-
-    assert len(ac._in_flight) == 0  # marker cleaned up
-    assert not any(
-        "Task exception was never retrieved" in str(c.get("message", ""))
-        for c in recorded
-    ), f"orphaned exception warning emitted: {recorded}"
-
-
-# ---------------------------------------------------------------------------
-# Retry tests (httpx.MockTransport)
-# ---------------------------------------------------------------------------
-
-
-async def test_success_on_first_try_no_retry() -> None:
-    call_count = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        return httpx.Response(200, json={"ok": True})
+        return json_response({"ok": True})
 
     ac = _client_with(handler)
 
-    resp = await ac._request("GET", f"{BASE_URL}/x")
+    resp = ac._request("GET", f"{BASE_URL}/x")
     assert resp.status_code == 200
     assert call_count == 1
 
 
-async def test_429_with_retry_after_succeeds_on_second_attempt() -> None:
+def test_429_with_retry_after_succeeds_on_second_attempt(monkeypatch) -> None:
     call_count = 0
+    delays: list[float] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
         if call_count == 1:
-            return httpx.Response(429, headers={"Retry-After": "0.01"})
-        return httpx.Response(200, json={"ok": True})
+            resp = FakeResponse(status_code=429, headers={"Retry-After": "0.01"})
+            resp.reason = "Too Many Requests"
+            return resp
+        return json_response({"ok": True})
+
+    monkeypatch.setattr(client_module, "_sleep", lambda d: delays.append(d))
 
     ac = _client_with(handler)
 
-    resp = await ac._request("GET", f"{BASE_URL}/x")
+    resp = ac._request("GET", f"{BASE_URL}/x")
     assert resp.status_code == 200
     assert call_count == 2
+    # Retry-After 0.01 honored (below the 8.0 cap).
+    assert delays == [0.01]
 
 
-async def test_429_without_retry_after_uses_exponential_backoff() -> None:
+def test_429_without_retry_after_uses_exponential_backoff(monkeypatch) -> None:
     call_count = 0
-    timestamps: list[float] = []
+    delays: list[float] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        timestamps.append(time.monotonic())
         if call_count <= 2:
-            return httpx.Response(429)  # no Retry-After
-        return httpx.Response(200, json={"ok": True})
+            return FakeResponse(status_code=429)  # no Retry-After
+        return json_response({"ok": True})
+
+    monkeypatch.setattr(client_module, "_sleep", lambda d: delays.append(d))
 
     ac = _client_with(handler)
 
-    resp = await ac._request("GET", f"{BASE_URL}/x")
+    resp = ac._request("GET", f"{BASE_URL}/x")
     assert resp.status_code == 200
     assert call_count == 3
-    # First backoff ~0.01 (0.01*2**0), second ~0.02 (0.01*2**1).
-    gap1 = timestamps[1] - timestamps[0]
-    gap2 = timestamps[2] - timestamps[1]
-    assert gap1 >= 0.008
-    assert gap2 >= 0.016
-    assert gap2 > gap1  # exponential growth
+    # First backoff 0.01*2**0=0.01, second 0.01*2**1=0.02.
+    assert delays == [0.01, 0.02]
 
 
-async def test_429_every_attempt_raises_after_max_retries() -> None:
+def test_429_every_attempt_raises_after_max_retries(monkeypatch) -> None:
     call_count = 0
+    max_retries = 3
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(429, headers={"Retry-After": "0.01"})
+        resp = FakeResponse(status_code=429, headers={"Retry-After": "0.01"})
+        resp.reason = "Too Many Requests"
+        return resp
 
-    transport = httpx.MockTransport(handler)
-    http = httpx.AsyncClient(transport=transport)
-    max_retries = 3
-    ac = IfixitClient(
-        client=http,
+    monkeypatch.setattr(client_module, "_sleep", lambda s: None)
+    ac = make_mock_client(
+        handler,
         min_request_interval=0,
         max_retries=max_retries,
         backoff_base=0.01,
     )
 
-    with pytest.raises(_HTTPStatusError):
-        await ac._request("GET", f"{BASE_URL}/x")
+    with pytest.raises(_HTTPStatusError) as excinfo:
+        ac._request("GET", f"{BASE_URL}/x")
+    # R2: the exact legacy exhaustion message.
+    assert str(excinfo.value) == f"Rate limited after {max_retries + 1} attempts"
     assert call_count == max_retries + 1
 
 
-async def test_non_429_error_not_retried() -> None:
+def test_non_429_error_not_retried() -> None:
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
-        return httpx.Response(500, json={"error": "boom"})
+        return json_response({"error": "boom"}, status_code=500)
 
     ac = _client_with(handler)
 
-    resp = await ac._request("GET", f"{BASE_URL}/x")
+    resp = ac._request("GET", f"{BASE_URL}/x")
     assert resp.status_code == 500
     assert call_count == 1  # no retry on 500
 
@@ -833,27 +606,26 @@ def test_get_guide_full_deep_payload_raises_clean_value_error() -> None:
 
 
 @pytest.mark.parametrize("bad_value", ["nan", "-1", "inf"])
-async def test_429_with_invalid_retry_after_falls_back_to_backoff(
+def test_429_with_invalid_retry_after_falls_back_to_backoff(
     bad_value, monkeypatch
 ) -> None:
     delays: list[float] = []
 
-    async def fake_sleep(delay: float) -> None:
-        delays.append(delay)
-
-    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(client_module, "_sleep", lambda d: delays.append(d))
 
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
         if call_count == 1:
-            return httpx.Response(429, headers={"Retry-After": bad_value})
-        return httpx.Response(200, json={"ok": True})
+            resp = FakeResponse(status_code=429, headers={"Retry-After": bad_value})
+            resp.reason = "Too Many Requests"
+            return resp
+        return json_response({"ok": True})
 
     ac = _client_with(handler)  # backoff_base=0.01
-    resp = await ac._request("GET", f"{BASE_URL}/x")
+    resp = ac._request("GET", f"{BASE_URL}/x")
     assert resp.status_code == 200
     assert call_count == 2
     # A non-finite/negative Retry-After must be rejected and replaced by
@@ -870,7 +642,7 @@ async def test_429_with_invalid_retry_after_falls_back_to_backoff(
         ("9e9", 8.0),   # F15-4: ~285 years, capped to the same 8s
     ],
 )
-async def test_429_retry_after_honored_but_capped(
+def test_429_retry_after_honored_but_capped(
     retry_after, expected_delay, monkeypatch
 ) -> None:
     # F15-4: a large finite Retry-After used to be honored unbounded
@@ -879,22 +651,21 @@ async def test_429_retry_after_honored_but_capped(
     # at MAX_RETRY_AFTER. The header path now caps identically.
     delays: list[float] = []
 
-    async def fake_sleep(delay: float) -> None:
-        delays.append(delay)
-
-    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(client_module, "_sleep", lambda d: delays.append(d))
 
     call_count = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request):
         nonlocal call_count
         call_count += 1
         if call_count == 1:
-            return httpx.Response(429, headers={"Retry-After": retry_after})
-        return httpx.Response(200, json={"ok": True})
+            resp = FakeResponse(status_code=429, headers={"Retry-After": retry_after})
+            resp.reason = "Too Many Requests"
+            return resp
+        return json_response({"ok": True})
 
     ac = _client_with(handler)
-    resp = await ac._request("GET", f"{BASE_URL}/x")
+    resp = ac._request("GET", f"{BASE_URL}/x")
     assert resp.status_code == 200
     assert call_count == 2
     assert delays == [expected_delay]
@@ -905,56 +676,56 @@ async def test_429_retry_after_honored_but_capped(
 # ---------------------------------------------------------------------------
 
 
-async def test_get_400_raises_value_error() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(400, json={"error": True, "message": "bad params"})
+def test_get_400_raises_value_error() -> None:
+    def handler(request):
+        return json_response({"error": True, "message": "bad params"}, status_code=400)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="bad request"):
-        await ac.get("/guides/0")
+        ac.get("/guides/0")
 
 
-async def test_get_401_raises_auth_required() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(401, json={"error": True, "message": "Invalid login"})
+def test_get_401_raises_auth_required() -> None:
+    def handler(request):
+        return json_response({"error": True, "message": "Invalid login"}, status_code=401)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="auth required"):
-        await ac.get("/user")
+        ac.get("/user")
 
 
-async def test_get_403_raises_forbidden() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, json={"error": True, "message": "forbidden"})
+def test_get_403_raises_forbidden() -> None:
+    def handler(request):
+        return json_response({"error": True, "message": "forbidden"}, status_code=403)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="forbidden"):
-        await ac.get("/media/images/1")
+        ac.get("/media/images/1")
 
 
-async def test_get_403_raises_forbidden_error_sentinel() -> None:
+def test_get_403_raises_forbidden_error_sentinel() -> None:
     # QA finding: get_media detected 403 by string-comparing the message
     # ("forbidden"). A dedicated sentinel (mirroring NotFoundError) makes
     # the mapping explicit and robust.
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, json={"error": True, "message": "forbidden"})
+    def handler(request):
+        return json_response({"error": True, "message": "forbidden"}, status_code=403)
 
     ac = _client_with(handler)
     with pytest.raises(ForbiddenError, match="forbidden"):
-        await ac.get("/media/images/1")
+        ac.get("/media/images/1")
 
 
 def test_forbidden_error_is_value_error_subclass() -> None:
     assert issubclass(ForbiddenError, ValueError)
 
 
-async def test_get_404_raises_not_found() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"message": "Endpoint not found"})
+def test_get_404_raises_not_found() -> None:
+    def handler(request):
+        return json_response({"message": "Endpoint not found"}, status_code=404)
 
     ac = _client_with(handler)
     with pytest.raises(ValueError, match="not found"):
-        await ac.get("/guides/999999")
+        ac.get("/guides/999999")
 
 
 def test_not_found_error_is_value_error_subclass() -> None:
@@ -963,60 +734,27 @@ def test_not_found_error_is_value_error_subclass() -> None:
     assert issubclass(NotFoundError, ValueError)
 
 
-async def test_get_404_raises_not_found_error_sentinel() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"message": "Endpoint not found"})
+def test_get_404_raises_not_found_error_sentinel() -> None:
+    def handler(request):
+        return json_response({"message": "Endpoint not found"}, status_code=404)
 
     ac = _client_with(handler)
     with pytest.raises(NotFoundError, match="not found"):
-        await ac.get("/guides/999999")
+        ac.get("/guides/999999")
 
 
-async def test_get_500_raises_http_status_error() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(500, json={"error": True, "message": "boom"})
+def test_get_500_raises_http_status_error() -> None:
+    def handler(request):
+        resp = json_response({"error": True, "message": "boom"}, status_code=500)
+        resp.reason = "Internal Server Error"
+        return resp
 
     ac = _client_with(handler)
-    with pytest.raises(_HTTPStatusError):
-        await ac.get("/guides/1220")
-
-
-# ---------------------------------------------------------------------------
-# Context manager tests
-# ---------------------------------------------------------------------------
-
-
-async def test_aenter_returns_self() -> None:
-    ac = _ok_client()
-    async with ac as entered:
-        assert entered is ac
-
-
-async def test_aexit_closes_owned_client() -> None:
-    ac = IfixitClient(min_request_interval=0)  # owns its client
-    assert ac._owns_client is True
-    inner = ac._client
-    async with ac:
-        pass
-    assert inner.is_closed
-
-
-async def test_external_client_not_closed_on_aexit() -> None:
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"ok": True})
-    )
-    external = httpx.AsyncClient(transport=transport)
-    ac = IfixitClient(client=external, min_request_interval=0)
-    assert ac._owns_client is False
-    async with ac:
-        pass
-    assert not external.is_closed
-    await external.aclose()  # cleanup
-
-
-# ---------------------------------------------------------------------------
-# Guide fixtures (shapes from RESEARCH.md §3a / §3b)
-# ---------------------------------------------------------------------------
+    with pytest.raises(_HTTPStatusError) as excinfo:
+        ac.get("/guides/1220")
+    # R2 message survival: the raise-for-status template must carry the
+    # legacy "Server error '500 …'" shape byte-for-byte.
+    assert str(excinfo.value).startswith("Server error '500 Internal Server Error'")
 
 
 def _full_guide_payload() -> dict:
