@@ -144,3 +144,101 @@ Documented wire/behavior changes from the legacy fastmcp server, newest last.
   errors (ledger floor 382+115+19 retained/adapted units awaiting T11–T24;
   pass-throughs today are the salvage survivors listed per family in
   DELETE-REPLACE-LEDGER.md).
+
+## Ledger reconciliation (T21 — client suite green-state + deleted-construct absence verified)
+
+`2026-09-16` at commit `fba53f2` (T20 landed). All commands run with `$PYH`
+(`/mnt/HC_Volume_105667182/kimbo/.hermes/hermes-agent/venv/bin/python3`).
+
+### 1. Instance count (vs ledger)
+
+```
+$ $PYH -m pytest tests/test_client.py -q --collect-only 2>/dev/null | tail -1
+387 tests collected in 0.09s
+```
+
+Ledger predicts 387 = 382 retained + 5 R-* pins. **No delta.** Matches T20's DoD.
+
+Per-file breakdown:
+- `tests/test_client.py`: **387** collected
+- `tests/test_tools.py`: **117** collected
+- `tests/test_server.py`: **29** collected
+
+### 2. Name-presence sweep (source-only — `__pycache__` excluded)
+
+**Family A (14 DELETED names) — must be absent from `tests/`:**
+
+```
+test_aenter_returns_self               → absent ✓
+test_aexit_closes_owned_client         → absent ✓
+test_external_client_not_closed_on_aexit → absent ✓
+test_concurrent_requests_are_serialized_by_rate_limiter → absent ✓
+test_concurrent_identical_gets_share_one_upstream_request → absent ✓
+test_concurrent_uncached_gets_share_one_upstream_request → absent ✓
+test_concurrent_failure_propagates_to_all_waiters → absent ✓
+test_creator_cancelled_clears_in_flight_marker → absent ✓
+test_waiter_cancellation_does_not_cancel_shared_fetch → absent ✓
+test_cancelled_callers_in_stampede_do_not_poison_marker → absent ✓
+test_orphaned_fetch_failure_exception_is_retrieved → absent ✓
+test_get_stampede_waiters_deepcopy_raises_clean_value_error → absent ✓
+test_full_creator_does_not_corrupt_concurrent_summary_waiter → absent ✓
+test_full_max_steps_creator_does_not_truncate_waiter → absent ✓
+```
+
+**All 14 absent** — no deleted construct survived into source. ✓
+
+**R-1…R-5 replacement pins — must appear exactly once:**
+
+```
+test_rate_limit_interval_sequential   → 1 hit in tests/test_client.py ✓
+test_sequential_gets_do_not_coalesce  → 1 hit in tests/test_client.py ✓
+test_client_has_no_async_surface      → 1 hit in tests/test_client.py ✓
+test_read_timeout_maps_to_friendly_error → 1 hit in tests/test_client.py ✓
+test_httpexception_and_connectionreset_convert → 1 hit in tests/test_client.py ✓
+```
+
+All 5 pins present exactly once. ✓
+
+### 3. Red-state check (ledger-pinned)
+
+```
+$ $PYH -m pytest tests/test_tools.py -q
+93 failed, 24 passed in 5.17s
+
+$ $PYH -m pytest tests/test_server.py -q
+14 failed, 10 passed, 3 skipped, 2 errors in 5.82s
+```
+
+Both `test_tools` and `test_server` remain RED. The 24 passed / 10 passed are the
+salvage survivors already in the ledger (pass-through families). The 3 skipped
+are intentional skipif markers in the ledger (pre-adapted server tests). No
+unexpectedly green file — no zombie-test defect, no silent port happened. ✓
+
+### 4. Era + golden frozen held green
+
+```
+$ $PYH -m pytest tests/test_stateless_era.py -q
+18 passed in 1.78s
+
+$ $PYH -m pytest tests/test_golden_frozen.py -q
+4 passed in 0.02s
+```
+
+Combined 22 green (era 18 + golden 4). T10's "19" figure predated the
+golden_frozen 4-test split; the new correct combined count is 22. ✓
+
+### 5. `async def` absence
+
+```
+$ grep -rn 'async def' tests/test_client.py src/ | wc -l
+0
+```
+
+Zero `async def` in client source or tests — client de-async complete. ✓
+
+### Verdict
+
+PASS. All 5 audit items confirmed. No scope drift. No source changes required
+in this card — the audit is purely observational. Client-side ledger's DELETE
+half is verified absent; REPLACE pins are wired exactly once; green-state is
+held; the era/golden foundation is intact for T22+ ports.
