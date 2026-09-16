@@ -106,3 +106,27 @@ Documented wire/behavior changes from the legacy fastmcp server, newest last.
   request URLs incl. `/suggest/<query>` terms to stderr) dies with the deps;
   the stdlib server writes nothing to stderr at all, and T24 re-pins
   stderr-free-ness for the search-query case.
+- **T09 — dispatch-time hand-written validation replaces the library
+  pre-body validation hook; two documented wire changes (2026-09-16).**
+  (1) Missing required parameter: the legacy stack answered
+  `search_guides {}` with the library's raw validation dump — T03 fixture
+  bytes: `"1 validation error for call[search_guides]\nquery\n  Missing
+  required argument [type=missing_argument, input_value={},
+  input_type=dict]\n    For further information visit
+  https://errors.pydantic.dev/2.13/v/missing_argument"` (isError). Post-
+  T09 the absent required param coerces to the "" omission sentinel and the
+  tool's own validation raises the clean family:
+  `{"error":"Search failed: query must be a non-empty string"}` (+isError)
+  — live-verified by the §5 stdio probe; the era suite stays 18/18. This falsifies
+  README.md's "one residual library-level leak" sentence (known-limitations
+  section): there is no residual dump path — no validation library runs in
+  the process. The surgical README fix + 6-test validation wire suite land
+  in T25 (that card owns the line edit; recorded here per the ledger).
+  (2) Unknown parameters: the legacy `additionalProperties: false` schema
+  rejected an undeclared key with the same class of library dump; post-T09
+  `validate_args` returns the clean `{"error": "<tool>: unexpected
+  parameter(s): <keys>"}` (keys sorted, comma-joined) with isError — the
+  deliberate, documented equivalent, never a crash. Coercer bodies
+  (`_coerce_string`/`_empty_to_none`/`_empty_to_default`/
+  `_parse_include_guides`) are unchanged byte-for-byte from the tag; they
+  now run from the PARAM_SPECS table inside `handle_call`.

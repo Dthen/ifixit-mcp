@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import sys
 import urllib.error
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 if hasattr(sys.stdin, "reconfigure"):            # binary/undecodable bytes must not kill the loop
     sys.stdin.reconfigure(errors="replace")      # invalid UTF-8 → U+FFFD → lands in the json.loads except
@@ -190,18 +190,14 @@ def _parse_include_guides(value: Any) -> bool:
     raise ValueError(f"include_guides must be a boolean, got {_brief(value)}")
 
 
-# Tool-layer string parameter type: the coercion above keeps JSON numbers
-# working and JSON booleans (and other junk) reaching the client validator
-# as plain strings. The legacy schema framework's pre-body validation hook
-# is gone with the framework import; T09 re-attaches _coerce_string as a
-# dispatch-time PARAM_SPECS step via handle_call below, so until then the
-# annotation is a plain str (Optional params use "" as the omitted
-# sentinel). Raw wire arguments arrive uncoerced between T08 and T09; the
-# era suite's coercion cases (7-8) go green with T09 per the RED/GREEN ledger.
-StrParam = str
-OptStrParam = StrParam
-# Tool-layer id parameter type (ids are strings at the schema level too).
-IdParam = StrParam
+# T09: the legacy schema framework validated/coerced every argument BEFORE
+# the tool body ran (its string-type annotation aliases + a library
+# before-validator hook — both gone; no validation library runs in this
+# process). The replacement is the PARAM_SPECS table + validate_args below,
+# run by handle_call before invoking a handler. Parameter annotations on the
+# handlers are therefore plain str; optional params keep the "" omitted
+# sentinel. Direct-call tests (test_tools, ported in T23) call the handler
+# functions with already-coerced args and ride on those defaults.
 
 
 def _project_search_result(item: Any) -> Any:
@@ -282,10 +278,10 @@ def _project_user_guide(item: Any) -> dict[str, Any]:
 
 
 def search_guides(
-    query: StrParam,
-    device: OptStrParam = "",
-    doctypes: StrParam = "guide",
-    lang: OptStrParam = "",
+    query: str,
+    device: str = "",
+    doctypes: str = "guide",
+    lang: str = "",
 ) -> dict:
     """Search iFixit's catalog for repair guides (and other content types).
 
@@ -333,10 +329,10 @@ def search_guides(
 
 
 def get_guide(
-    guideid: IdParam,
-    detail: StrParam = "summary",
-    max_steps: OptStrParam = "",
-    lang: OptStrParam = "",
+    guideid: str,
+    detail: str = "summary",
+    max_steps: str = "",
+    lang: str = "",
 ) -> dict:
     """Fetch a repair guide by id.
 
@@ -382,7 +378,7 @@ def get_guide(
         raise ValueError(f"Guide lookup failed: {e}") from e
 
 
-def browse_categories(path: OptStrParam = "") -> list | dict:
+def browse_categories(path: str = "") -> list | dict:
     """Browse iFixit's device category tree.
 
     With no path, returns the ~16 top-level category names (e.g. Mac,
@@ -415,7 +411,7 @@ def browse_categories(path: OptStrParam = "") -> list | dict:
         raise ValueError(f"Category lookup failed: {e}") from e
 
 
-def get_device(title: StrParam) -> dict:
+def get_device(title: str) -> dict:
     """Get a compact overview of a device wiki page.
 
     Returns {title, display_title, repairability_score (when iFixit has
@@ -445,7 +441,7 @@ def get_device(title: StrParam) -> dict:
         raise ValueError(f"Device lookup failed: {e}") from e
 
 
-def list_device_guides(title: StrParam) -> list[dict]:
+def list_device_guides(title: str) -> list[dict]:
     """List the repair guides available for a device.
 
     Returns the device's guides (and featured guides) as a compact list —
@@ -475,7 +471,7 @@ def list_device_guides(title: StrParam) -> list[dict]:
         raise ValueError(f"Guide listing failed: {e}") from e
 
 
-def get_maintenance_schedule(title: StrParam) -> dict:
+def get_maintenance_schedule(title: str) -> dict:
     """Get a device's maintenance schedule.
 
     Returns {"schedules": [...]} where each schedule describes a
@@ -507,8 +503,8 @@ def get_maintenance_schedule(title: StrParam) -> dict:
 
 
 def get_media(
-    media_id: IdParam,
-    media_type: StrParam = "images",
+    media_id: str,
+    media_type: str = "images",
 ) -> dict:
     """Resolve a media object's CDN URLs by id.
 
@@ -542,9 +538,9 @@ def get_media(
 
 
 def get_user(
-    user_id: IdParam,
-    include_guides: StrParam = "false",
-    limit: StrParam = "20",
+    user_id: str,
+    include_guides: str = "false",
+    limit: str = "20",
 ) -> dict:
     """Fetch an iFixit contributor profile.
 
@@ -633,6 +629,105 @@ TOOLS = [
 ]
 
 # ---------------------------------------------------------------------------
+# Dispatch-time argument validation (T09) — replaces the legacy schema
+# framework's pre-body validation hook. Pure data + one loop, no per-tool
+# branches. PARAM_SPECS mirrors golden/ifixit.tools.json inputSchema
+# properties/default/required exactly (tests assert the match; T25 keeps the
+# pin). `kind` is declarative metadata (all 8 golden schemas declare every
+# param type "string"): "bool-str" marks the one param parsed to a real bool,
+# "int-str" marks params the CLIENT validates as positive integers — the
+# numeric checks stay client-owned, so validation is never duplicated.
+# ---------------------------------------------------------------------------
+
+
+class Param(NamedTuple):
+    """One declared tool parameter: schema name, presence rule, omission
+    default ("" sentinel = maps to None; literal = maps to the declared
+    default), and the coercion kind."""
+
+    name: str
+    required: bool
+    default: str
+    kind: str  # "str" | "bool-str" | "int-str"
+
+
+PARAM_SPECS: dict[str, list[Param]] = {
+    "search_guides": [
+        Param("query", True, "", "str"),
+        Param("device", False, "", "str"),
+        Param("doctypes", False, "guide", "str"),
+        Param("lang", False, "", "str"),
+    ],
+    "get_guide": [
+        Param("guideid", True, "", "int-str"),
+        Param("detail", False, "summary", "str"),
+        Param("max_steps", False, "", "int-str"),
+        Param("lang", False, "", "str"),
+    ],
+    "browse_categories": [
+        Param("path", False, "", "str"),
+    ],
+    "get_device": [
+        Param("title", True, "", "str"),
+    ],
+    "list_device_guides": [
+        Param("title", True, "", "str"),
+    ],
+    "get_maintenance_schedule": [
+        Param("title", True, "", "str"),
+    ],
+    "get_media": [
+        Param("media_id", True, "", "int-str"),
+        Param("media_type", False, "images", "str"),
+    ],
+    "get_user": [
+        Param("user_id", True, "", "int-str"),
+        Param("include_guides", False, "false", "bool-str"),
+        Param("limit", False, "20", "int-str"),
+    ],
+}
+
+
+def validate_args(tool: str, arguments: dict) -> dict:
+    """Coerce and validate one tool's wire arguments (the legacy
+    pre-body validation chain, now hand-written at dispatch).
+
+    Unknown keys are rejected with a clean error (the legacy framework's
+    `additionalProperties: false` rejected them with a validation dump —
+    documented behavior change, MIGRATION-NOTES behavior log). Every declared
+    param is run through _coerce_string verbatim, then its omission mapping:
+    optional ""-sentinel params → _empty_to_none, optional literal-default
+    params → _empty_to_default, the one bool param → _parse_include_guides.
+    Required params are NOT emptified: an absent/null required param arrives
+    at the handler as "" so the tool's own non-empty/positive validation
+    raises the clean "<prefix> failed: ..." family message (which the handler
+    wraps) instead of any library dump. Raises ValueError (caught by
+    handle_call → {"error": ...}, §5 — never a crash).
+    """
+    specs = PARAM_SPECS[tool]
+    known = {spec.name for spec in specs}
+    extra = sorted(key for key in arguments if key not in known)
+    if extra:
+        raise ValueError(f"{tool}: unexpected parameter(s): {', '.join(extra)}")
+    kwargs: dict[str, Any] = {}
+    for spec in specs:
+        value = _coerce_string(arguments.get(spec.name))
+        if spec.kind == "bool-str":
+            # "" (absent or JSON null) lands on the declared default first,
+            # then the strict parse — a junk value raises the clean family
+            # ValueError here, before any network IO.
+            value = _parse_include_guides(_empty_to_default(value, spec.default))
+        elif not spec.required:
+            value = (
+                _empty_to_none(value)
+                if spec.default == ""
+                else _empty_to_default(value, spec.default)
+            )
+        kwargs[spec.name] = value
+    return kwargs
+
+
+# ---------------------------------------------------------------------------
 # Era loop — REFERENCE §1/§2/§3/§4/§6/§7, copied not re-derived.
 # ---------------------------------------------------------------------------
 
@@ -640,11 +735,15 @@ TOOLS = [
 def handle_call(name: str, args):
     """Dispatch a tools/call to its handler and normalize the outcome (§5).
 
-    T08 wiring: every wire argument is run through _coerce_string inline —
-    the legacy schema framework validated/coerced string-typed arguments
-    BEFORE the tool body ran, and all 8 golden inputSchemas declare every
-    param type "string". T09 replaces this inline loop with the PARAM_SPECS
-    dispatch-time validation step; the coercer bodies do not change.
+    T09 wiring: every wire argument is validated against the tool's
+    PARAM_SPECS row BEFORE the handler is invoked — _coerce_string plus the
+    param's legacy post-coercion step (the chain the deleted annotation
+    hook + handler-body coercers used to form). The legacy schema framework
+    rejected unknown keys with a validation dump; validate_args returns the
+    clean {"error": ...} equivalent instead, and a missing required param
+    coerces to the omission sentinel so the tool's own non-empty/positive
+    validation raises the clean family message — no library dump can ever
+    surface again (no validation library in the process).
 
     Success: the handler's dict/list is returned unchanged (the loop
     encodes it). Tool errors: the handler raises ValueError("<prefix>
@@ -660,12 +759,14 @@ def handle_call(name: str, args):
     if not isinstance(args, dict):
         return {"error": "arguments must be an object"}
     try:
-        kwargs = {key: _coerce_string(value) for key, value in args.items()}
-        return handler(**kwargs)
+        return handler(**validate_args(name, args))
     except (ValueError, TypeError) as e:
-        # ValueError: the handler's friendly "<prefix> failed: <msg>" family.
-        # TypeError: bad-argument binding errors (missing/unknown params) —
-        # T09's PARAM_SPECS step takes over this arm with clean messages.
+        # ValueError: validate_args' bool-parse family (include_guides) and
+        # the handler's friendly "<prefix> failed: <msg>" wrapping.
+        # TypeError: defense-in-depth for bad-argument binding (§5:
+        # handle_call must itself catch bad-argument errors, never crash);
+        # validate_args makes kwargs signature-exact, so this arm should be
+        # unreachable.
         return {"error": str(e)}
 
 
