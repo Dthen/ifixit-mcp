@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import copy
 import html
+import http.client
 import json
 import math
 import re
 import time
+import urllib.error
+import urllib.request
 from typing import Any
-
-import httpx
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 # Base URL for the iFixit API 2.0.
 BASE_URL = "https://www.ifixit.com/api/2.0"
@@ -33,9 +34,9 @@ MAX_HTML_CONVERT_DEPTH = 50
 # character ~3x, and URL construction + cache-key json.dumps compound
 # that — a 50MB title/query used to force multi-hundred-MB transient
 # allocations. Real titles/queries are < 200 chars, so 100K is
-# generous. (httpx separately hard-rejects URLs over 8192 bytes, but
-# that check happens AFTER quote()/URL building — this cap bounds the
-# pre-URL work and gives a clean ValueError.)
+# generous. (The legacy transport separately hard-rejected URLs over
+# 8192 bytes, but that check happened AFTER quote()/URL building — this
+# cap bounds the pre-URL work and gives a clean ValueError.)
 MAX_STRING_PARAM_LENGTH = 100_000
 
 # Default User-Agent (identifies the client and points at the public
@@ -46,6 +47,10 @@ DEFAULT_USER_AGENT = "ifixit-mcp/0.1.0 (https://github.com/Dthen/ifixit-mcp)"
 DEFAULT_MIN_INTERVAL = 0.5  # seconds between requests
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_BACKOFF_BASE = 1.0  # seconds
+
+# Per-request socket timeout (seconds). Mirrors the legacy transport's
+# client-wide timeout=30.0 posture, now applied per urlopen call.
+DEFAULT_TIMEOUT = 30.0
 
 # QA Round 15 (F15-4): cap on the Retry-After delay honored on 429s.
 # The exponential-backoff path is bounded (≤8s at the default settings),
@@ -93,6 +98,179 @@ class ForbiddenError(ValueError):
     generic 400 catch it specifically (e.g. get_media translates it into
     "Media not accessible").
     """
+
+
+# -- Transport seams (urllib) -------------------------------------------------
+#
+# The transport is stdlib urllib (T06). Every request goes through the two
+# module-level seams below; they are the ONE monkeypatch surface for tests
+# (fake-recorder fixtures patch ``_urlopen``, timing pins patch ``_sleep``).
+
+
+def _urlopen(req: urllib.request.Request, timeout: float):
+    """Execute *req* — the single HTTP egress point of this module.
+
+    Tests (T11+ fake-recorder fixtures and the T06 seam differential)
+    monkeypatch THIS function; no other call path touches the network.
+    ``timeout`` is the per-request socket timeout (seconds), mirroring the
+    legacy transport's client-wide ``timeout=30.0`` posture. Redirect
+    posture is preserved: urllib's default opener follows 3xx transparently
+    (== legacy ``follow_redirects=True``), so a final non-2xx arrives as an
+    ``urllib.error.HTTPError`` that the retry ladder converts.
+    """
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _sleep(seconds: float) -> None:
+    """Sleep seam — the ONE wait site for rate-limit interval and 429 backoff.
+
+    Tests patch this to verify ladder timing with a fake clock (no wall
+    time); production behavior is plain ``time.sleep``.
+    """
+    time.sleep(seconds)
+
+
+def _param_value_to_str(value: Any) -> str:
+    """Coerce a query-param value to its wire string (legacy parity).
+
+    Booleans serialize JSON-style ("true"/"false") and None becomes the
+    empty string — exactly what the legacy transport emitted.
+    """
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if value is None:
+        return ""
+    return str(value)
+
+
+def encode_query(params: dict[str, Any] | list[tuple[str, Any]] | None) -> str:
+    """Serialize params to a query string byte-equal to the legacy wire form.
+
+    Contract (pinned by tests/test_seam_differential.py against
+    ``golden/legacy-requests.json``):
+
+    - Key order = input order. The legacy transport preserved dict
+      insertion order (the client builds its param dicts in fixed order);
+      duplicate keys group at their first-appearance position.
+    - List/tuple values repeat the bare key once per element (``k=a&k=b``).
+    - Value coercion per ``_param_value_to_str`` (bool -> "true"/"false",
+      None -> "").
+    - Percent-encoding is application/x-www-form-urlencoded — spaces
+      become ``+`` and commas become ``%2C`` (verified against the captured
+      fixture bytes, not guessed).
+    """
+    if not params:
+        return ""
+    items = params.items() if isinstance(params, dict) else params
+    grouped: dict[str, list[str]] = {}
+    for key, value in items:
+        if isinstance(value, (list, tuple)) and not isinstance(
+            value, (str, bytes)
+        ):
+            values = value
+        else:
+            values = [value]
+        grouped.setdefault(str(key), []).extend(
+            _param_value_to_str(v) for v in values
+        )
+    pairs = [(k, v) for k, vs in grouped.items() for v in vs]
+    return urlencode(pairs)
+
+
+class _HTTPStatusError(urllib.error.HTTPError):
+    """Status error where the legacy message text must survive verbatim.
+
+    REFERENCE §5 pattern: the IA-style status-error-subclass-of-``HTTPError``
+    precedent — a non-2xx response surfaces as a real HTTPError subclass so
+    the handlers' catch tuples keep matching through the base classes, while
+    ``str()`` reproduces the legacy message byte-for-byte (tool error
+    strings embed it). Constructed with ``(url, code, msg)``; *msg* is the
+    full user-facing message (one of the two legacy forms), which is what
+    ``str()`` returns.
+    """
+
+    def __init__(self, url: str, code: int, msg: str) -> None:
+        super().__init__(url, code, msg, hdrs={}, fp=None)
+
+    def __str__(self) -> str:  # pragma: no cover - trivial override
+        return self.msg
+
+
+def _raise_for_status_message(status_code: int, reason: str, url: str) -> str:
+    """Raise-for-status text in the legacy transport's exact shape.
+
+    ``"{error_type} '{code} {reason}' for url '{url}'\\nFor more information
+    check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/{code}"``
+    with *error_type* keyed by status class (4xx -> "Client error", 5xx ->
+    "Server error") — the live-verified legacy form (_chain facts table);
+    keep this byte-stable, downstream error strings embed it.
+    """
+    error_types = {
+        1: "Informational response",
+        3: "Redirect response",
+        4: "Client error",
+        5: "Server error",
+    }
+    error_type = error_types.get(status_code // 100, "Invalid status code")
+    return (
+        f"{error_type} '{status_code} {reason}' for url '{url}'\n"
+        f"For more information check: "
+        f"https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/{status_code}"
+    )
+
+
+class _HttpResponse:
+    """The response view the request/handling layer reads (no dead fields).
+
+    Carries exactly what ``_request``/``_handle_response``/``_fetch_and_cache``
+    consume: ``status_code``, ``headers`` (case-insensitive), ``body`` bytes,
+    plus the request ``url`` and status-line ``reason`` — the latter two only
+    so the raise-for-status message can be rebuilt byte-for-byte. ``json()``
+    mirrors the legacy surface used by ``_fetch_and_cache``.
+    """
+
+    __slots__ = ("status_code", "headers", "body", "url", "reason")
+
+    def __init__(
+        self,
+        status_code: int,
+        headers: Any,
+        body: bytes,
+        url: str = "",
+        reason: str = "",
+    ) -> None:
+        self.status_code = status_code
+        self.headers = headers
+        self.body = body
+        self.url = url
+        self.reason = reason
+
+    def json(self) -> Any:
+        return json.loads(self.body)
+
+
+def _as_response(raw: Any) -> _HttpResponse:
+    """Normalize a urllib response (or HTTPError) into the ``_HttpResponse`` shim."""
+    if isinstance(raw, urllib.error.HTTPError):
+        # Non-2xx arrives as HTTPError; it IS the response (readable body,
+        # headers, code, url, reason) — convert, do not re-raise here, so
+        # the retry ladder can see 429s and _handle_response can map them.
+        return _HttpResponse(
+            status_code=raw.code,
+            headers=raw.headers,
+            body=raw.read(),
+            url=raw.url,
+            reason=raw.reason,
+        )
+    return _HttpResponse(
+        status_code=raw.status,
+        headers=raw.headers,
+        body=raw.read(),
+        url=raw.geturl(),
+        reason=raw.reason,
+    )
 
 
 def _brief(value: Any) -> str:
@@ -347,15 +525,10 @@ class IfixitClient:
         max_retries: int = DEFAULT_MAX_RETRIES,
         backoff_base: float = DEFAULT_BACKOFF_BASE,
     ) -> None:
-        # Transitional transport (T05): sync httpx.Client with the same
-        # posture as the legacy async client. Removed entirely in T06,
-        # which swaps to the urllib seam; process exit releases the
-        # connection, so no explicit close surface is re-added.
-        self._client = httpx.Client(
-            headers={"User-Agent": user_agent},
-            follow_redirects=True,
-            timeout=30.0,
-        )
+        # urllib transport (T06): no persistent client object — the UA is
+        # applied per-request and the _urlopen seam opens a connection per
+        # call. Process exit releases sockets; no close surface exists.
+        self._user_agent = user_agent
         self._min_interval = min_request_interval
         self._max_retries = max_retries
         self._backoff_base = backoff_base
@@ -421,10 +594,12 @@ class IfixitClient:
         # No lock: the server answers one request at a time (serialized
         # stdio loop, PLAN D5), so requests reach here sequentially and a
         # plain monotonic check + sleep preserves the interval semantics.
+        # The wait goes through the _sleep seam so timing pins (R-1) can
+        # verify the interval with a fake clock.
         now = time.monotonic()
         elapsed = now - self._last_request_time
         if elapsed < self._min_interval:
-            time.sleep(self._min_interval - elapsed)
+            _sleep(self._min_interval - elapsed)
         self._last_request_time = time.monotonic()
 
     # -- Core request with retry ---------------------------------------------
@@ -435,24 +610,65 @@ class IfixitClient:
         url: str,
         *,
         params: dict[str, Any] | list[tuple[str, Any]] | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> httpx.Response:
+    ) -> _HttpResponse:
         """Make an HTTP request with rate limiting and 429 retry.
 
-        On 429, retries with exponential backoff (honoring Retry-After header).
-        Raises httpx.HTTPStatusError after max_retries exhausted.
+        Transport is the module-level ``_urlopen`` seam (urllib, T06). On
+        429, retries with exponential backoff (honoring Retry-After header).
+        Raises _HTTPStatusError after max_retries exhausted.
         """
+        encoded = encode_query(params)
+        full_url = url + "?" + encoded if encoded else url
         for attempt in range(self._max_retries + 1):
             self._wait_for_rate_limit()
-            response = self._client.request(
-                method, url, params=params, headers=headers
+            # UA header per-request (no persistent client object).
+            req = urllib.request.Request(
+                full_url,
+                headers={"User-Agent": self._user_agent},
+                method=method,
             )
+            try:
+                raw = _urlopen(req, timeout=DEFAULT_TIMEOUT)
+            except urllib.error.HTTPError as exc:
+                # 4xx/5xx (incl. the 429 handled below) arrive as
+                # HTTPError — that exception IS the response, so surface
+                # it to the ladder/_handle_response as a _HttpResponse
+                # instead of letting it escape as a transport error.
+                # Pinned: HTTPError is matched BEFORE the transient
+                # conversion below, so status errors are never re-wrapped
+                # into URLError (R1 ordering). Redirect posture matches
+                # legacy follow_redirects=True: urllib's default opener
+                # follows 3xx transparently, so what reaches here is
+                # always the final response.
+                with exc:  # HTTPError is closeable; release its socket
+                    response = _as_response(exc)
+            except (
+                TimeoutError,
+                http.client.HTTPException,
+                ConnectionResetError,
+            ) as exc:
+                # R1 seam conversion (REFERENCE §5 client-port note):
+                # py3.11 TimeoutError is NOT a URLError subclass
+                # (socket.timeout is TimeoutError), so without this
+                # conversion a read timeout would leak past the handlers'
+                # catch tuples to -32603/crash instead of the friendly
+                # error path. Tuple is §5's pair PLUS ConnectionResetError
+                # (fleet lesson). A real URLError (DNS failure, connection
+                # refused) is NOT caught here — it propagates untouched to
+                # the handlers' (URLError, OSError, TimeoutError) catch.
+                raise urllib.error.URLError(exc) from exc
+            else:
+                # Per-request transport: release the socket once the body
+                # is read (the legacy pooled client kept connections
+                # alive; nothing here does).
+                with raw:
+                    response = _as_response(raw)
             if response.status_code == 429:
                 if attempt == self._max_retries:
-                    raise httpx.HTTPStatusError(
+                    raise _HTTPStatusError(
+                        full_url,
+                        429,
                         f"Rate limited after {self._max_retries + 1} attempts",
-                        request=response.request,
-                        response=response,
                     )
                 retry_after = response.headers.get("Retry-After")
                 delay = None
@@ -474,7 +690,7 @@ class IfixitClient:
                 # path's ceiling; a server asking for more is retried
                 # after the cap. Invalid/non-finite headers still fall
                 # back to the exponential backoff above.
-                time.sleep(min(delay, MAX_RETRY_AFTER))
+                _sleep(min(delay, MAX_RETRY_AFTER))
                 continue
             return response
 
@@ -482,14 +698,15 @@ class IfixitClient:
 
     # -- Response handling -----------------------------------------------------
 
-    def _handle_response(self, response: httpx.Response) -> httpx.Response:
+    def _handle_response(self, response: _HttpResponse) -> _HttpResponse:
         """Map HTTP errors to ValueError; 429 is retried in _request.
 
         400 -> ValueError("bad request")
         401 -> ValueError("auth required")
         403 -> ValueError("forbidden")
         404 -> NotFoundError("not found")  # a ValueError subclass
-        Any other non-2xx -> httpx.HTTPStatusError via raise_for_status.
+        Any other non-2xx -> _HTTPStatusError (raise-for-status equivalent,
+        legacy message text byte-preserved).
         """
         if response.status_code == 429:
             # Handled by the retry loop in _request; never raise here.
@@ -502,7 +719,16 @@ class IfixitClient:
             raise ForbiddenError("forbidden")
         if response.status_code == 404:
             raise NotFoundError("not found")
-        response.raise_for_status()
+        if not 200 <= response.status_code < 300:
+            # raise_for_status equivalent: same predicate (2xx pass) and
+            # same message shape as the legacy transport.
+            raise _HTTPStatusError(
+                response.url,
+                response.status_code,
+                _raise_for_status_message(
+                    response.status_code, response.reason, response.url
+                ),
+            )
         return response
 
     # -- Core GET wrapper -------------------------------------------------------
@@ -517,7 +743,7 @@ class IfixitClient:
 
         Returns the parsed JSON (deep copy so callers can't corrupt the cache).
         Raises ValueError for 400/401/403, NotFoundError (a ValueError
-        subclass) for 404, and httpx.HTTPStatusError for other non-2xx
+        subclass) for 404, and _HTTPStatusError for other non-2xx
         responses. A pathologically nested response body raises a clean
         ValueError("Unexpected API response format"), never a RecursionError.
         """
@@ -625,10 +851,10 @@ class IfixitClient:
         params: dict[str, Any] = {}
         if lang:
             # QA Round 14 (F14-2): lang was the one uncapped string param
-            # — "L"*100001 hit httpx's InvalidURL ("URL component 'query'
-            # too long") after unbounded pre-URL work, and the bare
-            # InvalidURL escaped the tool except-family (it is not an
-            # httpx.HTTPError). Cap it like search's lang (R13-5).
+            # — "L"*100001 hit the legacy transport's InvalidURL ("URL
+            # component 'query' too long") after unbounded pre-URL work,
+            # and the bare InvalidURL escaped the tool except-family (it
+            # is not an HTTPError). Cap it like search's lang (R13-5).
             _validate_string_length("lang", lang)
             params["langid"] = lang
 
