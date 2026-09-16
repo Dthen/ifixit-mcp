@@ -1,128 +1,26 @@
-"""FastMCP server for iFixit — repair guides, device info, repairability scores.
+"""iFixit MCP server — repair guides, device info, repairability scores.
 
 Read-only, anonymous access to the iFixit API 2.0: keyword search, repair
 guides (summary or full detail), the category tree, device wiki pages,
 maintenance schedules, media CDN URLs, and contributor profiles.
 
-IMPORT SIDE EFFECT (QA Round 13, R13-3): importing this module (even
-just ``import ifixit_mcp.server``) pins the PROCESS-WIDE ROOT logger to
-ERROR — an embedding host silently loses root-level INFO/WARNING log
-records. Embedding hosts should import this module only to run the
-server (call ``server.main()``).
+Protocol: 2026-07-28 stateless era server — newline-delimited JSON-RPC 2.0
+over stdio, stdlib only (REFERENCE.md §1–§7; no framework, no deps). Exit
+only on stdin EOF; SIGTERM is not trapped.
 
 Attribution: Data from iFixit (CC BY-NC-SA). Non-commercial use only.
 """
 
 from __future__ import annotations
 
-import asyncio
-import atexit
-import logging
-import os
-import signal
-from typing import Annotated, Any, TypeVar
+import json
+import sys
+from typing import Any, TypeVar
 
-# ExceptionGroup is a builtin on Python 3.11+; on 3.10 it lives in the
-# exceptiongroup backport (a transitive dependency of anyio there, since
-# mcp depends on anyio). main() uses it to recognize the anyio disconnect
-# group, so the name must resolve on every supported interpreter — the
-# import either provides it (3.10) or the except branch rebinds the
-# builtin (3.11+) (QA Round 7, F3).
-try:
-    from exceptiongroup import ExceptionGroup  # Python 3.10 backport
-except ImportError:  # pragma: no cover - 3.11+ has it built in
-    ExceptionGroup = ExceptionGroup  # noqa: F821 - resolve the builtin
+if hasattr(sys.stdin, "reconfigure"):            # binary/undecodable bytes must not kill the loop
+    sys.stdin.reconfigure(errors="replace")      # invalid UTF-8 → U+FFFD → lands in the json.loads except
 
-# The HTTP client is created lazily on first tool call (importing the module
-# must not open sockets or register heavyweight resources) and closed at
-# interpreter exit via atexit.
-_client: IfixitClient | None = None
-
-
-def get_client() -> IfixitClient:
-    """Return the shared IfixitClient, creating it on first use."""
-    global _client
-    if _client is None:
-        _client = IfixitClient()
-        atexit.register(_close_client)
-    return _client
-
-
-def _close_client() -> None:
-    """Close the shared client at interpreter exit (atexit handler).
-
-    The client is async, so the close runs in a throwaway event loop. All
-    failures are swallowed: at exit there is nothing left to report to.
-    """
-    client = _client
-    if client is None:
-        return
-    try:
-        asyncio.run(client.aclose())
-    except Exception:  # pragma: no cover - interpreter shutdown edge cases
-        pass
-
-
-def _signal_exit(signum: int, frame: object) -> None:
-    """Close the client and exit immediately (os._exit avoids the anyio portal thread shutdown deadlock).
-
-    The stdio transport runs the blocking stdin readline in an anyio
-    worker thread (wrap_file -> to_thread), so raising SystemExit here
-    would deadlock interpreter shutdown: threading._shutdown waits
-    forever for the thread parked in readline(). Instead the handler
-    closes the client and calls os._exit(0) — interpreter shutdown is
-    skipped entirely, so the parked worker thread never matters.
-
-    The signal handler runs on the main thread, where the asyncio loop
-    is live (anyio's asyncio backend), so the client cannot be closed
-    with a fresh asyncio.run() here. The close is scheduled onto the
-    running loop via call_soon_threadsafe (which also writes the
-    self-pipe, waking the selector the signal interrupted); the task
-    awaits client.aclose() and then exits. Before the loop is up (or
-    outside an event loop) the synchronous _close_client() path is used.
-    """
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        # No event loop running: close synchronously and exit.
-        _close_client()
-        os._exit(0)
-        return
-    loop.call_soon_threadsafe(_schedule_close_then_exit)
-
-
-def _schedule_close_then_exit() -> None:
-    """Loop callback (from _signal_exit): close the client, then exit."""
-    client = _client
-    if client is None:
-        os._exit(0)
-        return
-    asyncio.ensure_future(_close_then_exit(client))
-
-
-async def _close_then_exit(client: IfixitClient) -> None:
-    """Await the client close on the running loop, then exit immediately."""
-    try:
-        await client.aclose()
-    except Exception:  # pragma: no cover - close is best-effort
-        pass
-    os._exit(0)
-
-
-# QA Round 8 (R8-1): install the signal handlers at MODULE TOP, before the
-# heavy fastmcp/httpx imports below — importing fastmcp takes ~1.2s,
-# and a SIGTERM/SIGINT in that window used to die with the default
-# disposition (exit -15) because the handlers were only installed inside
-# main(). By the time this runs, everything the handler needs (_close_client,
-# os, _client) is already defined. Guarded on __main__ so importing the
-# module as a library does not hijack the importing process's signals.
-if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, _signal_exit)
-    signal.signal(signal.SIGINT, _signal_exit)
-
-import httpx
-from fastmcp import FastMCP
-from pydantic import BeforeValidator
+import asyncio  # only the pre-T08 async handlers' CancelledError branches reference it
 
 from ifixit_mcp import __version__
 from ifixit_mcp.client import (
@@ -132,45 +30,37 @@ from ifixit_mcp.client import (
     _validate_positive_int,
 )
 
-# The mcp library enables INFO logging on httpx/httpcore (writing every
-# request URL, including /suggest/<query> search terms, to stderr) and
-# logs its own per-request INFO lines ("Processing request of type
-# CallToolRequest"). Silence those loggers so search queries and request
-# chatter stay out of server logs (QA Round 7, F9).
-for _logger_name in (
-    "httpx",
-    "httpcore",
-    "mcp",
-    "mcp.server",
-    "mcp.server.lowlevel",
-    "mcp.server.session",
-):
-    logging.getLogger(_logger_name).setLevel(logging.WARNING)
+# ---------------------------------------------------------------------------
+# Era protocol constants (REFERENCE §1/§2; only the values are repo-specific)
+# ---------------------------------------------------------------------------
 
-# QA Round 12 (F12-2): mcp's session layer emits its "Failed to validate
-# request/notification" warnings via module-level logging.warning() — the
-# ROOT logger — bypassing the mcp.* silencing above; a notification that
-# fails validation dumps an ~8KB pydantic error on stderr per session.
-# Pin the root logger to ERROR so those dumps never reach stderr
-# (ERROR-level records, e.g. from the mcp session, still surface).
-# This direct setLevel is the one working mechanism — fastmcp 3.x has no
-# log_level constructor kwarg and no FASTMCP_LOG_LEVEL env consult on the
-# stdio run path, so do NOT "restore" either of those here.
-logging.getLogger().setLevel(logging.ERROR)
+ERA_VERSION = "2026-07-28"
+SERVER_INFO = {"name": "ifixit", "version": __version__}  # name = legacy server identity; version = package version
+ERA_RESULT_FIELDS = {"resultType": "complete", "ttlMs": 0, "cacheScope": "private"}
+RESULT_META = {"io.modelcontextprotocol/serverInfo": SERVER_INFO}  # spec-RECOMMENDED stamp, optional
 
-mcp = FastMCP(
-    "ifixit",
-    instructions=(
-        "Search iFixit's repair-guide catalog, read step-by-step guides, "
-        "browse the device category tree, look up device repairability "
-        "scores and maintenance schedules, resolve media CDN URLs, and "
-        "fetch contributor profiles. All operations are read-only and "
-        "anonymous. "
-        "Data from iFixit (CC BY-NC-SA). Non-commercial use only."
-    ),
-    version=__version__,
-)
 
+def era_result(payload):
+    """A result carrying the era-strict fields D3 mandates on every response."""
+    out = dict(payload)
+    out.update(ERA_RESULT_FIELDS)
+    out["_meta"] = RESULT_META
+    return out
+
+
+# The client is created lazily on first tool call (importing the module must
+# not open sockets or register heavyweight resources). No interpreter-exit
+# close handler: REFERENCE §7 exits only on stdin EOF and the OS reclaims
+# sockets with the process.
+_client: IfixitClient | None = None
+
+
+def get_client() -> IfixitClient:
+    """Return the shared IfixitClient, creating it on first use."""
+    global _client
+    if _client is None:
+        _client = IfixitClient()
+    return _client
 
 # ---------------------------------------------------------------------------
 # Compact projections
@@ -180,10 +70,10 @@ mcp = FastMCP(
 def _coerce_string(value: Any) -> str:
     """Coerce a tool-layer string argument to its string form.
 
-    QA Round 5 (R5-3) / Round 6 (F1, F3): FastMCP validates JSON arguments
-    with pydantic BEFORE the tool body runs, and pydantic 2.x does not
-    coerce numbers to strings (``str`` annotations reject ints/floats with
-    a raw ValidationError dump) while lax ``int`` annotations turn JSON
+    QA Round 5 (R5-3) / Round 6 (F1, F3): the legacy schema framework
+    validated JSON arguments BEFORE the tool body ran and did NOT coerce
+    numbers to strings (``str`` annotations rejected ints/floats with a
+    raw validation dump) while lax ``int`` annotations turned JSON
     ``true`` into ``1`` — so {"guideid": true} used to silently fetch
     real guide 1. This validator performs the coercion explicitly and
     totalizes the field:
@@ -203,8 +93,8 @@ def _coerce_string(value: Any) -> str:
       silently ignores them, and a future API change could silently
       change behavior; valid values never contain edge whitespace)
     - anything else (list/dict) -> repr, which the client validator
-      rejects with the clean family message instead of a raw pydantic
-      ValidationError dump leaking to the LLM (R5-4, F3).
+      rejects with the clean family message instead of a raw validation
+      dump leaking to the LLM (R5-4, F3).
     """
     if value is None:
         return ""
@@ -280,8 +170,8 @@ def _parse_include_guides(value: Any) -> bool:
     """Parse the include_guides tool param into a bool.
 
     QA Round 7 (F1): include_guides was the one bare-bool param, so JSON
-    2 leaked a raw pydantic bool_parsing dump (pydantic.dev link) through
-    the real server. It is string-typed like every other param; accepted
+    2 leaked a raw bool_parsing validation dump (with a doc-site link)
+    through the real server. It is string-typed like every other param; accepted
     spellings are true/false/1/0 (case-insensitive; JSON booleans and
     numbers arrive here as "True"/"1"/... via _coerce_string). Anything
     else raises the clean family ValueError. "" (JSON null or omitted)
@@ -301,15 +191,13 @@ def _parse_include_guides(value: Any) -> bool:
     raise ValueError(f"include_guides must be a boolean, got {_brief(value)}")
 
 
-# Tool-layer string parameter type: string-typed in the tool schema, with
-# the coercion above guaranteeing JSON numbers keep working and JSON
-# booleans (and other junk) reach the client validator as plain strings.
-# Every tool param is annotated as exactly ``str`` (no unions): FastMCP's
-# pre_parse_json runs json.loads() on string values whose annotation is
-# not exactly ``str``, and a 5000-digit string then raises the Python
-# 3.11 int-digit-limit ValueError, bypassing the clean family messages
-# (QA Round 7, F4). Optional params use "" as the omitted sentinel.
-StrParam = Annotated[str, BeforeValidator(_coerce_string)]
+# Tool-layer string parameter type: the coercion above keeps JSON numbers
+# working and JSON booleans (and other junk) reaching the client validator
+# as plain strings. The legacy schema framework's pre-body validation hook
+# is gone with the framework import; T09 re-attaches _coerce_string as a
+# dispatch-time PARAM_SPECS step, so until then the annotation is a plain
+# str (Optional params use "" as the omitted sentinel).
+StrParam = str
 OptStrParam = StrParam
 # Tool-layer id parameter type (ids are strings at the schema level too).
 IdParam = StrParam
@@ -380,7 +268,6 @@ def _project_user_guide(item: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-@mcp.tool()
 async def search_guides(
     query: StrParam,
     device: OptStrParam = "",
@@ -418,10 +305,9 @@ async def search_guides(
         results = [_project_search_result(item) for item in data.get("results", [])]
     except asyncio.CancelledError:
         # QA Round 3: a cancelled request must not let CancelledError
-        # escape the tool (FastMCP's runtime catches only Exception, so a
-        # bare CancelledError corrupts JSON-RPC handling). The client has
-        # already cleaned its in-flight markers by this point (shielded
-        # fetches keep running in the background).
+        # escape the tool (the legacy runtime caught only Exception, so a
+        # bare CancelledError corrupted JSON-RPC handling). T08 deletes the
+        # branch: no cancellation exists in a serialized sync loop.
         return "Request cancelled"
     except (
         ValueError,
@@ -429,17 +315,13 @@ async def search_guides(
         TypeError,
         AttributeError,
         RecursionError,
-        httpx.HTTPError,
-        httpx.InvalidURL,
     ) as e:
         # QA Round 6 (F4): errors RAISE so MCP clients get proper
-        # isError: true results ("Error executing tool <name>: ..." on the
-        # wire, converted by FastMCP) instead of isError: false strings.
+        # isError: true results instead of isError: false strings.
         raise ValueError(f"Search failed: {e}") from e
     return {"query": data.get("query", query), "results": results}
 
 
-@mcp.tool()
 async def get_guide(
     guideid: IdParam,
     detail: StrParam = "summary",
@@ -485,13 +367,10 @@ async def get_guide(
         TypeError,
         AttributeError,
         RecursionError,
-        httpx.HTTPError,
-        httpx.InvalidURL,
     ) as e:
         raise ValueError(f"Guide lookup failed: {e}") from e
 
 
-@mcp.tool()
 async def browse_categories(path: OptStrParam = "") -> list | dict | str:
     """Browse iFixit's device category tree.
 
@@ -520,13 +399,10 @@ async def browse_categories(path: OptStrParam = "") -> list | dict | str:
         TypeError,
         AttributeError,
         RecursionError,
-        httpx.HTTPError,
-        httpx.InvalidURL,
     ) as e:
         raise ValueError(f"Category lookup failed: {e}") from e
 
 
-@mcp.tool()
 async def get_device(title: StrParam) -> dict | str:
     """Get a compact overview of a device wiki page.
 
@@ -552,13 +428,10 @@ async def get_device(title: StrParam) -> dict | str:
         TypeError,
         AttributeError,
         RecursionError,
-        httpx.HTTPError,
-        httpx.InvalidURL,
     ) as e:
         raise ValueError(f"Device lookup failed: {e}") from e
 
 
-@mcp.tool()
 async def list_device_guides(title: StrParam) -> list[dict] | str:
     """List the repair guides available for a device.
 
@@ -584,13 +457,10 @@ async def list_device_guides(title: StrParam) -> list[dict] | str:
         TypeError,
         AttributeError,
         RecursionError,
-        httpx.HTTPError,
-        httpx.InvalidURL,
     ) as e:
         raise ValueError(f"Guide listing failed: {e}") from e
 
 
-@mcp.tool()
 async def get_maintenance_schedule(title: StrParam) -> dict | str:
     """Get a device's maintenance schedule.
 
@@ -617,13 +487,10 @@ async def get_maintenance_schedule(title: StrParam) -> dict | str:
         TypeError,
         AttributeError,
         RecursionError,
-        httpx.HTTPError,
-        httpx.InvalidURL,
     ) as e:
         raise ValueError(f"Maintenance schedule lookup failed: {e}") from e
 
 
-@mcp.tool()
 async def get_media(
     media_id: IdParam,
     media_type: StrParam = "images",
@@ -654,13 +521,10 @@ async def get_media(
         TypeError,
         AttributeError,
         RecursionError,
-        httpx.HTTPError,
-        httpx.InvalidURL,
     ) as e:
         raise ValueError(f"Media lookup failed: {e}") from e
 
 
-@mcp.tool()
 async def get_user(
     user_id: IdParam,
     include_guides: StrParam = "false",
@@ -730,87 +594,65 @@ async def get_user(
         TypeError,
         AttributeError,
         RecursionError,
-        httpx.HTTPError,
-        httpx.InvalidURL,
     ) as e:
         raise ValueError(f"User lookup failed: {e}") from e
 
+# ---------------------------------------------------------------------------
+# tools/list surface — D4 byte-frozen projection of golden/ifixit.tools.json
+# stripped of outputSchema (D3 trap) AND of _meta; registration order.
+# GENERATED by T07 code-gen (json.dumps per tool, ensure_ascii=False) —
+# do not hand-edit; tests/test_golden_frozen.py + era #6 pin the bytes.
+# ---------------------------------------------------------------------------
+
+TOOLS = [
+    {'name': 'search_guides', 'description': 'Search iFixit\'s catalog for repair guides (and other content types).\n\nReturns up to 10 results as {"query": ..., "results": [...]}. Guide\nresults are compacted to {guideid, title, url, type, difficulty,\nsummary} with summary truncated to 200 characters; other result types\n(wiki, question, product) pass through as returned by the API. Use the\ndevice parameter to scope results to a specific device (e.g.\n"iPhone 13"). Search results are volatile and never cached.', 'inputSchema': {'additionalProperties': False, 'properties': {'query': {'type': 'string', 'description': 'Free-text search query (e.g. "battery replacement").'}, 'device': {'default': '', 'type': 'string', 'description': "Restrict results to a single device by name (maps to the\nAPI's guideDevice parameter)."}, 'doctypes': {'default': 'guide', 'type': 'string', 'description': 'Comma-separated result types: guide, item, topic,\ndevice, category, question, post, or all (default "guide").'}, 'lang': {'default': '', 'type': 'string', 'description': 'Optional language code (e.g. "de") for localized results\n(maps to the API\'s langid parameter).'}}, 'required': ['query'], 'type': 'object'}},
+    {'name': 'get_guide', 'description': 'Fetch a repair guide by id.\n\nWith detail="summary" (default) returns the guide\'s metadata, parts\nand tools lists, and step titles only — a compact overview (steps with\nempty titles fall back to the first line\'s text). With detail="full"\nreturns everything (steps with rendered text converted to plain text).\nmax_steps truncates the steps list; note it only applies when\ndetail="full" — in summary mode the client ignores it, so the\ncombination is accepted but has no effect.\n\nWARNING: detail="full" guides can exceed 250KB of text — prefer\ndetail="summary" or set max_steps for large guides.', 'inputSchema': {'additionalProperties': False, 'properties': {'guideid': {'type': 'string', 'description': 'The guide id (e.g. 1220 or "1220").'}, 'detail': {'default': 'summary', 'type': 'string', 'description': 'One of "summary" (default) or "full".'}, 'max_steps': {'default': '', 'type': 'string', 'description': 'Maximum number of steps to include when detail="full"\n(e.g. 10 or "10").'}, 'lang': {'default': '', 'type': 'string', 'description': 'Optional language code (e.g. "de") for a localized guide\n(maps to the API\'s langid parameter).'}}, 'required': ['guideid'], 'type': 'object'}},
+    {'name': 'browse_categories', 'description': 'Browse iFixit\'s device category tree.\n\nWith no path, returns the ~16 top-level category names (e.g. Mac,\nPhone, Game Console). With a path ("Mac" or "Mac/Mac Laptop"),\nnavigates the nested tree and returns that subtree\'s child category\nnames. A leaf or empty subtree yields an empty list. Only category\nnames are returned — the raw tree is ~1.5MB and never leaves the\nclient.', 'inputSchema': {'additionalProperties': False, 'properties': {'path': {'default': '', 'type': 'string', 'description': 'Optional slash-separated category path to descend into\n(e.g. "Mac" or "Mac/Mac Laptop"); an empty string means the\ntop level.'}}, 'type': 'object'}},
+    {'name': 'get_device', 'description': 'Get a compact overview of a device wiki page.\n\nReturns {title, display_title, repairability_score (when iFixit has\npublished one), summary (first 500 chars), featured_guides\n(title/guideid/url only), children (names only), parts_count,\ntools_count, ancestors (breadcrumb names)}. The raw wiki page can be\n~238KB; this projection keeps the response small for context budgets.', 'inputSchema': {'additionalProperties': False, 'properties': {'title': {'type': 'string', 'description': 'The device title (e.g. "iPhone").'}}, 'required': ['title'], 'type': 'object'}},
+    {'name': 'list_device_guides', 'description': "List the repair guides available for a device.\n\nReturns the device's guides (and featured guides) as a compact list —\neach entry is projected to {guideid, title, url, difficulty,\ntime_required_max, image_thumbnail}, with optional fields omitted when\nthe API did not provide them.", 'inputSchema': {'additionalProperties': False, 'properties': {'title': {'type': 'string', 'description': 'The device title (e.g. "iPhone").'}}, 'required': ['title'], 'type': 'object'}},
+    {'name': 'get_maintenance_schedule', 'description': 'Get a device\'s maintenance schedule.\n\nReturns {"schedules": [...]} where each schedule describes a\nmaintenance task and its trigger (e.g. battery_health_percent). When\nthe device inherits its schedule from a parent device, the dict also\ncarries "inherited_from" (the parent\'s name). A device with no\nmaintenance schedule yields {"schedules": []} — that is the API\'s\nnormal "no schedule" signal (HTTP 200), not an error.', 'inputSchema': {'additionalProperties': False, 'properties': {'title': {'type': 'string', 'description': 'The device title (e.g. "iPhone").'}}, 'required': ['title'], 'type': 'object'}},
+    {'name': 'get_media', 'description': "Resolve a media object's CDN URLs by id.\n\nReturns the API's image/media object with CDN size URLs (mini,\nthumbnail, standard, original, ...); ungenerated sizes are absent.\nMedia access is permission-checked: assets not referenced by content\nyou can view return an error.", 'inputSchema': {'additionalProperties': False, 'properties': {'media_id': {'type': 'string', 'description': 'The media id (e.g. 14056 or "14056").'}, 'media_type': {'default': 'images', 'type': 'string', 'description': 'One of "images" (default), "videos", or "documents".'}}, 'required': ['media_id'], 'type': 'object'}},
+    {'name': 'get_user', 'description': 'Fetch an iFixit contributor profile.\n\nReturns the user\'s profile dict (username, reputation, join_date,\nbadge_counts, ...). With include_guides=True, merges the profile with\nthe user\'s guide list into {"user": ..., "guides": [...]} where each\nguide is projected to {guideid, title, url}.\n\ninclude_guides is all-or-nothing: if either the profile fetch or the\nguide-list fetch fails (ValueError, network error, or malformed\nresponse), the whole call raises a single clean error — partial data\nis never returned.', 'inputSchema': {'additionalProperties': False, 'properties': {'user_id': {'type': 'string', 'description': 'The user id (e.g. 1 or "1").'}, 'include_guides': {'default': 'false', 'type': 'string', 'description': "When True, also fetch and include the user's\nguides (projected to guideid/title/url). Accepts true/false\n(also as JSON booleans) or 1/0; any other value is rejected\nwith a clean error."}, 'limit': {'default': '20', 'type': 'string', 'description': 'Maximum number of guides to include when\ninclude_guides=True (1-200, default 20; e.g. 5 or "5"). The\nAPI clamps at 200. Validated unconditionally — junk is\nrejected even when include_guides=False leaves it unused\n(QA Round 12, F12-7).'}}, 'required': ['user_id'], 'type': 'object'}},
+]
 
 # ---------------------------------------------------------------------------
-# Entry point
+# Era loop — REFERENCE §1/§2/§3/§4/§6/§7, copied not re-derived.
+# tools/call routing lands T08 (this commit: handlers still await and are
+# never dispatched; the era suite stays red per the ledger until T10).
 # ---------------------------------------------------------------------------
 
 
-def _is_disconnect_error(exc: BaseException) -> bool:
-    """True for the errors a mid-flight stdio disconnect raises.
-
-    anyio is a transitive dependency of the mcp library, but import it
-    lazily so importing this module never hard-depends on its internals.
-    UnicodeDecodeError is included (QA Round 15, F15-2): a non-UTF-8
-    byte on stdin is equally a client-side wire problem — garbage bytes
-    must shut the server down as cleanly as a hang-up, not crash it.
-    """
-    try:
-        import anyio
-    except ImportError:  # pragma: no cover - anyio ships with mcp
-        return False
-    return isinstance(
-        exc,
-        (
-            anyio.ClosedResourceError,
-            anyio.BrokenResourceError,
-            anyio.EndOfStream,
-            UnicodeDecodeError,
-        ),
-    )
+def send(resp):
+    sys.stdout.write(json.dumps(resp) + "\n")   # exactly one object per line
+    sys.stdout.flush()                          # a buffered reply = a client timeout
 
 
-def _group_is_disconnect(eg: ExceptionGroup) -> bool:
-    """True when EVERY exception in the group is a disconnect-family error."""
-    for exc in eg.exceptions:
-        if isinstance(exc, ExceptionGroup):
-            if not _group_is_disconnect(exc):
-                return False
-        elif not _is_disconnect_error(exc):
-            return False
-    return True
-
-
-def main() -> None:
-    """Entry point for running the server over stdio.
-
-    The signal handlers were already installed at module top when this
-    module runs as __main__ (QA Round 8, R8-1); re-installing here is
-    idempotent and covers entry paths that import the module instead
-    (e.g. the console-script entry point, where __name__ != "__main__").
-    """
-    signal.signal(signal.SIGTERM, _signal_exit)
-    signal.signal(signal.SIGINT, _signal_exit)
-    try:
-        mcp.run()
-    except ExceptionGroup as eg:
-        # QA Round 6 (F5): a client hanging up mid-request (closing stdin
-        # while calls are in flight) used to crash the server with an ~7KB
-        # anyio ExceptionGroup traceback (exit 1). A disconnect is a
-        # normal exit condition: when every contained exception is a
-        # closed-resource / end-of-stream error, exit 0 silently.
-        if _group_is_disconnect(eg):
-            raise SystemExit(0)
-        raise
-    except UnicodeDecodeError:
-        # QA Round 15 (F15-2): a non-UTF-8 byte on stdin used to crash
-        # the server with a ~4.5KB traceback (exit 1). Garbage bytes on
-        # the wire are a client-side problem, like a disconnect — exit 0
-        # silently. (Usually arrives wrapped in an ExceptionGroup from
-        # the stdin reader task, handled above via _group_is_disconnect;
-        # this bare branch covers an unwrapped escape.)
-        raise SystemExit(0)
-    finally:
-        # Runs on normal exit AND on SystemExit from the signal handler
-        # (the loop has unwound by now, so asyncio.run is safe). The
-        # atexit-registered close remains as a backstop; aclose() is
-        # idempotent.
-        _close_client()
+def main():
+    for line in sys.stdin:                      # EOF on stdin ends the loop (§7)
+        line = line.strip()
+        if not line: continue
+        try: req = json.loads(line)
+        except Exception: continue              # garbage lines: skip, NEVER die (§7)
+        if not isinstance(req, dict): continue  # valid JSON, not an object ("5", null, [1,2]): skip, NEVER die (§7)
+        rid = req.get("id")                     # str or int; absent ⇒ notification
+        method = req.get("method")              # null/42/etc must not crash .startswith below
+        if not isinstance(method, str): method = ""   # route as unknown-method
+        if method == "server/discover":         # §2 (the one era entry point; no params needed)
+            send({"jsonrpc":"2.0","id":rid,"result":era_result({
+                "supportedVersions":[ERA_VERSION],
+                "capabilities":{"tools":{}}})})
+        elif method == "tools/list":            # §4
+            send({"jsonrpc":"2.0","id":rid,"result":era_result({"tools":TOOLS})})
+        elif method.startswith("notifications/"): pass    # §6
+        elif method == "ping":                  # §6
+            send({"jsonrpc":"2.0","id":rid,"result":{}})
+        else:
+            # §3 catch-all: includes legacy `initialize` (D2), `tools/call`
+            # until T08, and every other unknown method, per JSON-RPC.
+            # Never hang, never close — the fallback discover arrives on the
+            # SAME pipes.
+            if rid is None and "id" not in req: continue   # no-id = notification: never respond
+            send({"jsonrpc":"2.0","id":rid,"error":{"code":-32601,"message":f"Method not found: {method}"}})
 
 
 if __name__ == "__main__":

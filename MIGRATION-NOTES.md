@@ -88,3 +88,21 @@ c9dc9047e8fec3ac4d7c33cefe9ff24d8baa80c326b8dc7b3378ef626064f411  golden/ifixit.
 (unconditional load — no skipif). Every legacy tool carries `outputSchema`;
 ruling D3 requires the migrated server to STRIP it (asserted absent by later
 era-suite wire tasks).
+
+## Behavior log
+
+Documented wire/behavior changes from the legacy fastmcp server, newest last.
+
+- **T07 — `instructions` RETIRED from the wire (2026-09-16).** The legacy
+  server passed an `instructions` string to `FastMCP("ifixit", ...)` and it
+  rode the initialize response. The 2026-07-28 stateless era has no
+  initialize (§3 catch-all answers -32601) and its `server/discover` result
+  (§2 shape) carries no `instructions` key — REFERENCE §2 marks it optional
+  and the era model omits it. Consequence: clients that surfaced those
+  instructions (usage guidance + the CC BY-NC-SA attribution line) to the
+  LLM no longer receive them at handshake; attribution remains in every
+  tool description and this repo's README. Also noted here: the legacy
+  logging-silencing block (search-query leak protection — httpx logged
+  request URLs incl. `/suggest/<query>` terms to stderr) dies with the deps;
+  the stdlib server writes nothing to stderr at all, and T24 re-pins
+  stderr-free-ness for the search-query case.
