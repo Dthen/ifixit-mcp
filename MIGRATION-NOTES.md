@@ -5,6 +5,58 @@ before any edit (baseline-before-any-edit). Repo: `/home/kimbo/projects/ifixit-m
 All outputs below were pasted raw from commands run on 2026-09-16 at tag
 `pre-migration/20260914`.
 
+## T24 — server tests ported: handshake replaced, signal/atexit suite deleted (ledger family-C closed) (2026-09-16)
+
+`tests/test_server.py` fully rewritten against the stdlib-only era server.
+19 collected / 19 green in 1.89s. Whole suite (548 passed in 5.01s) green.
+
+**Ledger family C DELETED (10 tests, names verbatim):**
+- `test_sigterm_exits_zero_without_unclosed_warnings` — server no longer traps SIGTERM
+- `test_sigterm_during_startup_exits_zero` — module-top signal install is gone
+- `test_sigterm_in_interpreter_bootstrap_window_clean_or_default[0.08]/[0.12]` — same
+- `test_console_script_sigterm_during_startup_exits_zero` — launcher + console-script entry deleted (T08)
+- `test_console_script_sigterm_in_bootstrap_window_clean_or_default[0.08]/[0.12]` — same
+- `test_launcher_stdlib_only_with_minimal_startup_handlers` — launcher module deleted
+- `test_atexit_close_handler_registered` — no atexit handler (OS reclaims sockets, §7)
+- `test_exception_group_available` — ExceptionGroup is a 3.11+ builtin, backport irrelevant
+
+**ADD pins (ledger):**
+- `test_no_signal_handlers_installed` (R-6) — subprocess introspection confirms
+  SIGTERM/SIGINT at default disposition after module import (no main() run)
+- `test_no_atexit_close_registered` (R-7) — subprocess tracking wrapper confirms
+  atexit.register never called during module import
+
+**ADAPT (5 + logging merge + app-fixture replacement):**
+- `test_subprocess_stdio_handshake_reports_server_info` → replaced by
+  `test_subprocess_stdio_era_initialize_then_discover` (legacy handshake
+  assertion replaced, not kept): initialize → -32601, then server/discover
+  on the same pipes with _meta["io.modelcontextprotocol/serverInfo"] stamp
+- `test_non_utf8_stdin_exits_zero_without_traceback` → bytes-garbage line +
+  follow-up request answered + EOF rc=0 (era #17 covers binary case at protocol level)
+- `test_invalid_json_stdin_does_not_crash_server` → garbage-line skip + liveness
+- `test_midflight_stdin_disconnect_exits_zero_without_traceback` → close stdin
+  mid-tools/call → EOF exit 0, no traceback (§7 EOF rule)
+- `test_server_info_version_pinned` → `__version__` == pyproject version (parsed from
+  text, NOT importlib.metadata) + SERVER_INFO["version"] == __version__ + name == "ifixit"
+- `test_httpx_and_httpcore_logging_silenced` / `test_mcp_logging_silenced` /
+  `test_root_logger_silenced` → ONE adapted `test_no_framework_logger_config_and_stderr_quiet`
+  (no framework loggers exist; subprocess tools/call error leaves stderr clean)
+- `test_app_fixture_builds_server_with_all_tools` / `test_app_fixture_tool_callable_through_server`
+  → TWO handle_call smoke tests through the fake client (the `app` fixture is gone with
+  fastmcp; dispatch table check + fake-client reachability)
+
+**Survivors (sync-able mechanically or already sync):**
+`test_server_has_8_tools` (→ TOOLS length), `test_tool_names` (→ TOOL_NAMES vs TOOLS),
+`test_server_imports_cleanly`, `test_main_function_exists`,
+`test_module_client_is_none_until_first_use`, `test_tools_obtain_client_via_get_client`
+(sync), `test_mutating_fake_result_does_not_leak_into_other_tests`,
+`test_fixture_results_are_pristine_after_other_tests_mutate`,
+`test_subprocess_validation_failure_never_dumps_on_stderr` (missing-param + bad-JSON-RPC
+over subprocess: stderr has no dump — era #7/T09 pinned behavior at the process level).
+
+File math: 29 − 10 deleted = 19 collected (17 retained/adapted + 2 new pins).
+One commit. Ledger family C closed.
+
 ## Step 0 — pre-migration tag (CONFIRMED, reused — not created)
 
 Card C.1 named `pre-migration/20260913`; the repo already carries
