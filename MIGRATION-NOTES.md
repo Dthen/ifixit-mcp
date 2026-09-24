@@ -175,18 +175,19 @@ evidence. The immutable history remains available through commits from
 
 Commit/history hygiene
 ----------------------
-At the pre-repair checkpoint there were 31 non-merge commits after
+At the repair checkpoint there were 31 non-merge commits after
 pre-migration/20260914. One T22 follow-up used the subject prefix `docs:` rather
-than `ifixit-mcp:`; history was not rewritten. The T29 repair is the next focused
-commit. There are zero merge commits.
+than `ifixit-mcp:`; history was not rewritten. The T29 repair is commit
+`2d2ced2`. There are zero merge commits.
 
-Final post-repair verification before commit
--------------------------------------------
-- final collection: 558 tests (557 baseline + 1 regression)
-- final full suite: 558 passed in 6.30s
-- final isolated clone suite: pending on the committed state
-- final auto/stateless probe: pending on the committed state
-- final tag target/type: pending after the final commit is created
+Final post-repair verification on commit `2d2ced29c20a5c4b7b45e155e0d42bbbf7133757`
+-------------------------------------------------------------------------------
+- collection: 558 tests (557 baseline + 1 regression)
+- full suite: 558 passed in 6.13s
+- isolated clone: 558 passed in 6.95s; clone imports/fixtures verified
+- exact-8 auto probe: Connected in 1692ms; Tools discovered: 8
+- exact-8 stateless probe: Connected in 1574ms; Tools discovered: 8
+- tag: pending creation after this evidence-only finalization
 
 Release/cutover/rollback hand-off
 ---------------------------------

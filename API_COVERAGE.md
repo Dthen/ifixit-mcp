@@ -53,11 +53,11 @@ historical FastMCP protocol evidence without changing endpoint coverage.
 |---|---|---|
 | Full test suite | `/mnt/HC_Volume_105667182/kimbo/.hermes/hermes-agent/venv/bin/python3 -m pytest tests/ -q` | **558 passed** after the T29 metadata-regression addition |
 | Collection floor | same interpreter with `tests/ --collect-only -q` | **558 collected** (legacy baseline: 542) |
-| Isolated clone | fresh local clone with clone `src/` first on `PYTHONPATH` | pre-repair gate **557 passed**; post-repair gate pending below |
+| Isolated clone | fresh local clone with clone `src/` first on `PYTHONPATH` | **558 passed** in 6.95s; import origin and tracked golden fixtures verified |
 | Runtime package gate | v2 `pip list` + source import scan | Only editable `ifixit-mcp 0.3.0`, pip, setuptools; stdlib-only runtime |
-| Hermes transport probes | scratch auto + stateless configs, v2 `-m ifixit_mcp.server` | pre-repair gate: both connected and discovered exactly **8**; post-repair rerun pending below |
+| Hermes transport probes | scratch auto + stateless configs, v2 `-m ifixit_mcp.server` | auto: Connected 1692ms / 8; stateless: Connected 1574ms / 8 |
 | Stateless-era handshake | `initialize`, then `server/discover` on the same stdio pipes | `initialize` → `-32601`; `server/discover` → `2026-07-28`, serverInfo `0.3.0` |
-| Git release state | local annotated tag and branch delta | tag pending final commit; origin untouched |
+| Git release state | local annotated tag and branch delta | evidence commit 0 behind origin / 33 ahead; tag pending final evidence commit |
 
 ## Findings (QA Round 1 resolved)
 
