@@ -13,7 +13,7 @@ Full-coverage iFixit MCP server — repair guides, device info, repairability sc
 >
 > - **Never bulk-downloads or persistently caches the guide corpus.** Every request fetches on demand; the in-memory cache is bounded (256 entries) and mirrors iFixit's own CDN TTL (30 min).
 > - **Has no LLM-training features** — no dataset export, no bulk endpoints, no scraping modes.
-> - **Attributes iFixit** in the server description and every tool description (CC BY-NC-SA).
+> - **Identifies iFixit** in every tool description; the CC BY-NC-SA terms are documented in this README and the LICENSE section.
 >
 > Your 0BSD rights cover the code only, not iFixit's content: keep your use of iFixit data non-commercial, and contact iFixit first if your use case is commercial or involves training.
 
@@ -78,7 +78,7 @@ Any Python 3.10+ interpreter works in place of the Hermes venv path, as long as 
 
 ## Tool reference
 
-All tools are read-only and anonymous. Errors are **raised** and delivered to the MCP client as error results with `isError: true` — never returned as success strings and never as stack traces. The wire message is `Error executing tool <name>: <family prefix>: <reason>` (e.g. `Error executing tool get_guide: Guide lookup failed: Guide not found: 1220`).
+All tools are read-only and anonymous. Tool failures are delivered to the MCP client as error results with `isError: true` — never returned as success strings and never as stack traces. The content text is always compact JSON of the form `{"error":"<message>"}`. Handler-generated messages may include a family prefix, such as `{"error":"Guide lookup failed: Guide not found: 1220"}`; dispatch and validation errors may be bare, such as `{"error":"Unknown tool: not_a_tool"}`.
 
 | Tool | Params | Returns |
 |------|--------|---------|
@@ -116,7 +116,7 @@ Test-driven workflow: client behavior → server tool wiring → end-to-end tool
 # Install
 pip install -e .
 
-# Run the full suite (557 tests)
+# Run the full suite (558 tests)
 pytest tests/ -v
 ```
 
@@ -147,9 +147,9 @@ LLM / MCP client
       ▼
 server.py  ── era-only JSON-RPC 2.0 server (stdio loop)
       │        • input validation at dispatch
-      │        • every exception → raised error (isError: true on the
-      │          wire, message "Error executing tool <name>: <prefix>:
-      │          <reason>", never a traceback)
+      │        • every tool failure → isError result whose compact content
+      │          text is {"error":"<message>"}; some messages have a family
+      │          prefix, while dispatch/validation errors may be bare
       ▼
 client.py  ── IfixitClient (sync urllib → https://www.ifixit.com/api/2.0)
               • descriptive User-Agent on every request (no fabricated URL)
@@ -163,7 +163,7 @@ client.py  ── IfixitClient (sync urllib → https://www.ifixit.com/api/2.0)
                 _project_device, _compact_guide_item, _html_to_text
 ```
 
-- **`server.py`** — the stdlib-only era server. Reads newline-delimited JSON-RPC 2.0 requests from stdin, dispatches to handlers via `validate_args` (hand-written, no pydantic), and writes results to stdout. The one supported entry point is `server/discover` (returning `supportedVersions: ["2026-07-28"]`); the legacy `initialize` method returns JSON-RPC error `-32601` by design (D2). Every result carries the era-strict `resultType`/`ttlMs`/`cacheScope` triple. Tools never declare `outputSchema`. Tool-level failures return `isError` results; protocol faults use JSON-RPC error codes. No launcher, no SIGTERM/atexit handling, no framework — just Python stdlib.
+- **`server.py`** — the stdlib-only era server. Reads newline-delimited JSON-RPC 2.0 requests from stdin, dispatches to handlers via `validate_args` (hand-written, no pydantic), and writes results to stdout. The one supported entry point is `server/discover` (returning `supportedVersions: ["2026-07-28"]`); the legacy `initialize` method returns JSON-RPC error `-32601` by design (D2). `server/discover`, `tools/list`, and `tools/call` results carry the era-strict `resultType`/`ttlMs`/`cacheScope` triple; the protocol `ping` empty result intentionally does not. Tools never declare `outputSchema`. Tool-level failures return `isError` results; protocol faults use JSON-RPC error codes. No launcher, no SIGTERM/atexit handling, no framework — just Python stdlib.
 
 ## Protocol
 
@@ -175,15 +175,17 @@ JSON-RPC 2.0 on stdio.
   ["2026-07-28"]`. The legacy `initialize` method returns JSON-RPC error
   `-32601` by design (D2) — the era model is stateless; there is no
   session, no capability negotiation, no `instructions`.
-- **Every result carries the era-strict triple:** `resultType` ("complete"),
-  `ttlMs` (0), and `cacheScope` ("private") — stamped on every result by
-  `era_result()`, not by the framework.
+- **Era results carry the era-strict triple:** `server/discover`, `tools/list`,
+  and `tools/call` include `resultType` ("complete"), `ttlMs` (0), and
+  `cacheScope` ("private") via `era_result()`. The protocol `ping` method
+  intentionally returns an empty result without that triple.
 - **Tools never declare `outputSchema`** — the D3 trap (where declaring it
   forces `structuredContent` emission and breaks stateless clients) is
   avoided at the source. The tool listing is the literal `TOOLS` constant.
 - **Tool failures return `isError` results** (`{"content": [...], "isError":
-  true}`) with the wire text `Error executing tool <name>: <prefix>:
-  <reason>` — never as JSON-RPC error codes, never as stack traces.
+  true}`) whose compact content text is always `{"error":"<message>"}` —
+  never as JSON-RPC error codes, never as stack traces. Handler messages may
+  include a family prefix; dispatch/validation messages may be bare.
 - **Protocol faults use JSON-RPC error codes** — malformed requests,
   unknown methods, and dispatch-level exceptions return proper `{"error":
   {"code": ..., "message": ...}}` objects.

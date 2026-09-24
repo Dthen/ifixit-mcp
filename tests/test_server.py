@@ -164,10 +164,10 @@ def test_main_function_exists():
 
 
 def test_server_info_version_pinned():
-    """SERVER_INFO must report the package version (0.1.0), not a hardcoded
-    string — the value comes from ifixit_mcp.__version__ and must match the
-    version declared in pyproject.toml (parsed from text, NOT importlib.metadata:
-    the $PYH editable dist-info is foreign-drifted at 0.1.0)."""
+    """SERVER_INFO reports the package version, not a hardcoded string — it
+    comes from ifixit_mcp.__version__ and must match the version declared in
+    pyproject.toml (parsed from text, NOT importlib.metadata: the $PYH editable
+    dist-info is foreign-drifted at 0.1.0)."""
     from ifixit_mcp.server import SERVER_INFO
 
     # Parse pyproject.toml text for the version declaration.
@@ -614,7 +614,73 @@ def test_subprocess_validation_failure_never_dumps_on_stderr():
         _close_pipes(proc)
 
 
-# ---------------------------------------------------------------------------
+def test_tool_error_wire_text_is_compact_error_json():
+    """README's universal tool-error contract matches the real wire."""
+    cases = [
+        (
+            100,
+            {
+                "name": "get_guide",
+                "arguments": {"guideid": 0},
+            },
+            "Guide lookup failed: guideid must be a positive integer, got '0'",
+        ),
+        (
+            101,
+            {"name": "not_a_tool", "arguments": {}},
+            "Unknown tool: not_a_tool",
+        ),
+        (
+            102,
+            {"name": "get_guide", "arguments": []},
+            "arguments must be an object",
+        ),
+        (
+            103,
+            {
+                "name": "get_guide",
+                "arguments": {"guideid": 0, "extra": True},
+            },
+            "get_guide: unexpected parameter(s): extra",
+        ),
+        (
+            104,
+            {
+                "name": "get_user",
+                "arguments": {"user_id": 1, "include_guides": 2},
+            },
+            "include_guides must be a boolean, got '2'",
+        ),
+    ]
+    proc = _spawn_server()
+    try:
+        for request_id, params, expected_message in cases:
+            _send_jsonrpc(
+                proc,
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": params,
+                },
+            )
+            line = _read_line_deadline(proc.stdout)
+            assert line is not None, f"no response for tools/call {request_id}"
+            result = json.loads(line)["result"]
+            assert result["isError"] is True
+            assert result["content"][0]["text"] == json.dumps(
+                {"error": expected_message},
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        _close_pipes(proc)
+
+
+# ---------------------------------------------------------------------
 # Ledger family-C pins (R-6, R-7): no signal handlers, no atexit close
 # ---------------------------------------------------------------------------
 

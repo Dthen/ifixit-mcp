@@ -1,7 +1,7 @@
 # API Coverage Audit — iFixit MCP Server
 
-> **Date:** 2026-07-31 · **Auditor:** Task 9 (final verification + coverage audit)
-> **Scope:** Every read endpoint in `RESEARCH.md` §2 (endpoint inventory) cross-referenced against the implemented client (`src/ifixit_mcp/client.py`, 10 methods) and server (`src/ifixit_mcp/server.py`, 8 FastMCP tools).
+> **Date:** 2026-07-31 · **Auditor:** Task 9 (final verification + coverage audit) · **Release evidence refreshed:** 2026-09-24
+> **Scope:** Every read endpoint in `RESEARCH.md` §2 (endpoint inventory) cross-referenced against the implemented client (`src/ifixit_mcp/client.py`, 10 methods) and server (`src/ifixit_mcp/server.py`, 8 stateless-era tools).
 > **Result:** **11 / 18 covered** (10 via MCP tools, 1 client-only) · **7 documented exclusions** · **0 genuine gaps**.
 
 ## Coverage table
@@ -43,18 +43,32 @@
 
 6. **`GET /stories` + `GET /stories/{id}`** — §2 classifies Stories as "blog-ish" content: marketing/editorial, not repair data. Outside the mission scope defined in the plan (guides, devices, repairability, categories, media, contributors) and absent from §11's recommended tool set. Low utility.
 
-## Verification evidence (2026-07-31, refreshed after QA Round 15)
+## Verification evidence
+
+The endpoint inventory above is the original 2026-07-31 audit. The table below
+records the verified stateless 0.3.0 release-candidate gates; it supersedes the
+historical FastMCP protocol evidence without changing endpoint coverage.
 
 | Check | Command | Result |
 |---|---|---|
-| Full test suite | `python3 -m pytest tests/ -q` | **542 passed** in ~20s |
-| Git state | `git status --short` | clean (after QA Round 1 fixes) |
-| Server boot | `timeout 3 python3 -m ifixit_mcp.server < /dev/null` | **exit=0**, no traceback |
-| MCP stdio handshake | real JSON-RPC `initialize` over stdin/stdout (newline-delimited JSON framing, mcp 1.x transport) | **OK** — response `serverInfo: {name: "ifixit", version: "0.1.0"}`, `protocolVersion: 2024-11-05`, `tools` capability advertised, BY-NC-SA attribution instructions echoed |
+| Full test suite | `/mnt/HC_Volume_105667182/kimbo/.hermes/hermes-agent/venv/bin/python3 -m pytest tests/ -q` | **558 passed** after the T29 metadata-regression addition |
+| Collection floor | same interpreter with `tests/ --collect-only -q` | **558 collected** (legacy baseline: 542) |
+| Isolated clone | fresh local clone with clone `src/` first on `PYTHONPATH` | pre-repair gate **557 passed**; post-repair gate pending below |
+| Runtime package gate | v2 `pip list` + source import scan | Only editable `ifixit-mcp 0.3.0`, pip, setuptools; stdlib-only runtime |
+| Hermes transport probes | scratch auto + stateless configs, v2 `-m ifixit_mcp.server` | pre-repair gate: both connected and discovered exactly **8**; post-repair rerun pending below |
+| Stateless-era handshake | `initialize`, then `server/discover` on the same stdio pipes | `initialize` → `-32601`; `server/discover` → `2026-07-28`, serverInfo `0.3.0` |
+| Git release state | local annotated tag and branch delta | tag pending final commit; origin untouched |
 
 ## Findings (QA Round 1 resolved)
 
 - **No genuine coverage gaps.** Every endpoint the plan's Task 9 checklist requires is either tool-covered or explicitly excluded above with reasons tied to RESEARCH.md specifics.
-- **Resolved (Round 1):** `serverInfo.version` is now pinned to the package version `0.1.0` (imported from `ifixit_mcp.__version__`, guarded against future mcp internals) — the old observation about `1.26.0` no longer applies.
-- **Resolved (Round 1):** the stdio handshake is now covered by an automated test (`tests/test_server.py::test_subprocess_stdio_handshake_reports_server_info`), which also corrected the transport framing detail: the mcp 1.x stdio transport uses newline-delimited JSON, not Content-Length headers.
+- **Resolved (Round 1):** `serverInfo.version` is derived from
+  `ifixit_mcp.__version__` and pinned to the `pyproject.toml` package version.
+  The release candidate is now `0.3.0`; the former `0.1.0` observation no longer
+  applies.
+- **Resolved (Round 1; refreshed for the stateless era):** the protocol path is
+  covered by `tests/test_server.py::test_subprocess_stdio_era_initialize_then_discover`
+  and the 18-test `tests/test_stateless_era.py` suite. Legacy `initialize` is
+  intentionally rejected with `-32601`; `server/discover` and `tools/list` run over
+  the same newline-delimited stdio pipes.
 - **Resolved (Round 7):** the plan's Task 9 checklist described `GET /guides → list_guides` as "used internally by tools", but no server tool calls `list_guides` — it is client-only. The plan wording has been corrected; functional coverage is unaffected (the method exists and is tested).
