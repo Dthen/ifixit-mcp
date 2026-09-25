@@ -78,10 +78,26 @@ def rpc(p, obj):
 
 
 def cleanup(p):
-    """Kill-in-finally hygiene: no orphans after a hang-fail."""
-    if p.poll() is None:
-        p.kill()
-        p.wait()
+    """Reap the child and close every captured pipe, even on cleanup errors."""
+    def close_pipe(pipe):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    try:
+        close_pipe(p.stdin)
+        try:
+            p.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait(timeout=TIMEOUT)
+    finally:
+        try:
+            close_pipe(p.stdout)
+        finally:
+            close_pipe(p.stderr)
 
 
 def assert_era_triple(result):
@@ -178,7 +194,8 @@ def test_tools_list_triple_and_no_output_schema():
 
 
 def test_tools_list_golden_byte_identity():
-    golden = json.load(open(GOLDEN_PATH))  # recipe 3: UNCONDITIONAL — no skipif, the golden is the tracked spec
+    with open(GOLDEN_PATH) as golden_file:  # recipe 3: UNCONDITIONAL — no skipif, the golden is the tracked spec
+        golden = json.load(golden_file)
     p = spawn()
     try:
         resp = rpc(p, {"jsonrpc": "2.0", "id": 6, "method": "tools/list"})
@@ -364,8 +381,7 @@ def test_binary_garbage_line_does_not_kill_the_server():
         assert p.poll() is None                                                     # §7: liveness
         p.stdin.close(); assert p.wait(timeout=5) == 0                              # §7: exit ONLY on stdin EOF, rc 0
     finally:
-        if p.poll() is None:
-            p.kill(); p.wait()
+        cleanup(p)
 
 
 # ---------------------------------------------------------------------------
@@ -391,8 +407,9 @@ def test_no_structured_content_emission_path():
         pytest.fail(
             f"in-process import of ifixit_mcp.server failed under $PYH ({exc!r}) — "
             "expected-red at T04; stdlib-only from T07/T08")
-    source = open(os.path.join(REPO, "src", "ifixit_mcp", "server.py"),
-                  encoding="utf-8").read()
+    with open(os.path.join(REPO, "src", "ifixit_mcp", "server.py"),
+              encoding="utf-8") as server_source:
+        source = server_source.read()
     assert "structuredContent" not in source  # §4 trap: no emission path anywhere in the server
     for tool in srv.TOOLS:  # §4: the era TOOLS constant (T07) must carry no outputSchema
         assert "outputSchema" not in tool, f"{tool.get('name')}: outputSchema present"
