@@ -19,7 +19,7 @@ Full-coverage iFixit MCP server — repair guides, device info, repairability sc
 
 ## Why this server?
 
-Research found **no existing iFixit MCP servers** (see [RESEARCH.md §8](RESEARCH.md)); this is the first server to cover the **full public read surface** of the iFixit API 2.0:
+Research found **no existing iFixit MCP servers**; this is the first server to cover the **full public read surface** of the iFixit API 2.0:
 
 - **Search** across guides, wikis, questions, products (`/suggest`)
 - **Repair guides** — summary or full detail, with steps, parts, and tools
@@ -33,7 +33,7 @@ Research found **no existing iFixit MCP servers** (see [RESEARCH.md §8](RESEARC
 ## Quick start
 
 ```bash
-cd /home/kimbo/projects/ifixit-mcp
+cd <repo-root>            # e.g. git clone <repo-url> && cd ifixit-mcp
 # Any Python 3.10+ venv works; the server is dependency-free (Python stdlib only)
 # — no fastmcp, no httpx, no external packages needed at runtime
 python3 -m venv .venv
@@ -134,7 +134,6 @@ ifixit-mcp/
 │   ├── test_server.py
 │   └── test_tools.py
 ├── CHANGELOG.md       # release history (Keep a Changelog)
-├── RESEARCH.md        # API research findings (live-tested with curl)
 ├── openapi.json       # Official iFixit API 2.0 OpenAPI 3.1 spec (1.16 MB)
 └── pyproject.toml
 ```
@@ -211,6 +210,5 @@ The 0BSD grant covers the code only. This server is a read-only, on-demand looku
 
 ## Links
 
-- [RESEARCH.md](RESEARCH.md) — full API research: endpoint inventory, verified response shapes, licensing analysis (§0)
 - [openapi.json](openapi.json) — official iFixit API 2.0 OpenAPI 3.1 spec (56 paths, 53 schemas)
 - [iFixit API docs](https://www.ifixit.com/api-docs) — official API documentation and licensing terms

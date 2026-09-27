@@ -6,13 +6,35 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC_DIR = os.path.join(REPO, "src", "ifixit_mcp")
-PROD_PY2 = "/mnt/HC_Volume_105667182/kimbo/mcp-venvs/ifixit-mcp-v2/bin/python3"
-PROD_PY2_PIP = "/mnt/HC_Volume_105667182/kimbo/mcp-venvs/ifixit-mcp-v2/bin/pip"
+REPO = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO / "src" / "ifixit_mcp"
+
+
+def _prod_py() -> Path:
+    """Resolve the production (v2, zero-dependency) interpreter path."""
+    env = os.environ.get("PROD_PY") or os.environ.get("PROD_PY_IFIXIT")
+    if env:
+        return Path(env)
+    local = REPO / ".prod_py"  # gitignored, untracked, machine-local
+    if local.is_file():
+        return Path(local.read_text().strip())
+    raise RuntimeError(
+        "Production interpreter not configured. Set $PROD_PY, or write the path to "
+        f"{local} (gitignored). Tests must not fall back to sys.executable: the suite "
+        "interpreter still carries fastmcp 3.4.7 while the venv under test must be the "
+        "zero-dependency v2 interpreter, so that fallback would substitute the wrong "
+        "interpreter and make the zero-deps gate vacuous."
+    )
+
+
+PROD_PY2 = _prod_py()
+# Derived from the resolved interpreter, never a second hard-coded constant:
+# pip always lives beside the python it belongs to inside a venv's bin/.
+PROD_PY2_PIP = PROD_PY2.parent / "pip"
 
 
 def _stdlib_names():

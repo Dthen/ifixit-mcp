@@ -350,18 +350,18 @@ class TestGetUserTool:
     def test_returns_user_dict_by_default(self, client):
         client.results["get_user"] = {
             "userid": 1,
-            "username": "kimbo",
+            "username": "example-user",
             "reputation": 100,
         }
         result = server_module.get_user(1)
         assert isinstance(result, dict)
-        assert result["username"] == "kimbo"
+        assert result["username"] == "example-user"
         assert "guides" not in result
 
     def test_include_guides_merges_user_and_projected_guides(self, client):
         client.results["get_user"] = {
             "userid": 1,
-            "username": "kimbo",
+            "username": "example-user",
             "reputation": 100,
         }
         client.results["list_user_guides"] = [
@@ -376,7 +376,7 @@ class TestGetUserTool:
         ]
         result = server_module.get_user(1, include_guides=True)
         assert result == {
-            "user": {"userid": 1, "username": "kimbo", "reputation": 100},
+            "user": {"userid": 1, "username": "example-user", "reputation": 100},
             "guides": [
                 {"guideid": 10, "title": "Guide One", "url": "https://www.ifixit.com/Guide/10"},
                 {"guideid": 11, "title": "Guide Two", "url": "https://www.ifixit.com/Guide/11"},
@@ -444,7 +444,7 @@ class TestGetUserTool:
         # list_device_guides' defensive posture (no crash, no fake data).
         client.results["get_user"] = {
             "userid": 1,
-            "username": "kimbo",
+            "username": "example-user",
             "reputation": 100,
         }
         client.results["list_user_guides"] = [
@@ -797,7 +797,7 @@ class TestStrTypedNonIdParams:
                 parsed = urlparse(request.full_url)
                 limit = int(parse_qs(parsed.query).get("limit", ["20"])[0])
                 return json_response(guides[:limit])
-            return json_response({"userid": 1, "username": "kimbo"})
+            return json_response({"userid": 1, "username": "example-user"})
 
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
@@ -938,7 +938,7 @@ class TestQA7IncludeGuides:
                 return json_response(
                     [{"guideid": 10, "title": "Guide One", "url": "https://www.ifixit.com/Guide/10"}]
                 )
-            return json_response({"userid": 1, "username": "kimbo"})
+            return json_response({"userid": 1, "username": "example-user"})
 
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
@@ -956,7 +956,7 @@ class TestQA7IncludeGuides:
                 return json_response(
                     [{"guideid": 10, "title": "Guide One", "url": "https://www.ifixit.com/Guide/10"}]
                 )
-            return json_response({"userid": 1, "username": "kimbo"})
+            return json_response({"userid": 1, "username": "example-user"})
 
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
@@ -972,7 +972,7 @@ class TestQA7IncludeGuides:
         def handler(request):
             if "/users/1/guides" in request.full_url:
                 raise AssertionError("no guides fetch when include_guides is falsy")
-            return json_response({"userid": 1, "username": "kimbo"})
+            return json_response({"userid": 1, "username": "example-user"})
 
         real_client = make_mock_client(handler)
         monkeypatch.setattr(server_module, "_client", real_client)
@@ -980,7 +980,7 @@ class TestQA7IncludeGuides:
         result = server_module.handle_call(
             "get_user", {"user_id": 1, "include_guides": 0}
         )
-        assert result["username"] == "kimbo"
+        assert result["username"] == "example-user"
         assert "guides" not in result
 
 
@@ -1422,7 +1422,7 @@ class TestQA10OptionalWithDefaultParams:
         result = server_module.handle_call(
             "get_user", {"user_id": 1, "include_guides": False, "limit": None}
         )
-        assert result["username"] == "kimbo"
+        assert result["username"] == "example-user"
         assert client.calls[-1][0] == "get_user"
 
     # -- coercer unit -------------------------------------------------------

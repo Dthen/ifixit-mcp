@@ -28,15 +28,36 @@ import json
 import os
 import select
 import subprocess
+from pathlib import Path
 
 import pytest
 
 # --- spawn constants: ONE seam; T26 flips PROD_PY to the v2 venv python ------
-PROD_PY = "/mnt/HC_Volume_105667182/kimbo/mcp-venvs/ifixit-mcp-v2/bin/python3"  # today's production interpreter (chain: real config shape, $PYO = fastmcp 3.4.7 -> v2 venv)
-SERVER_ARGS = ["-m", "ifixit_mcp.server"]  # mirrors ~/.hermes/config.yaml ifixit entry exactly
+SERVER_ARGS = ["-m", "ifixit_mcp.server"]  # mirrors the Hermes config ifixit entry exactly
+
+REPO = Path(__file__).resolve().parents[1]  # parent of tests/ — resolved from __file__, never CWD
+
+
+def _prod_py() -> str:
+    """Resolve the production (v2, zero-dependency) interpreter path."""
+    env = os.environ.get("PROD_PY") or os.environ.get("PROD_PY_IFIXIT")
+    if env:
+        return env
+    local = REPO / ".prod_py"  # gitignored, untracked, machine-local
+    if local.is_file():
+        return local.read_text().strip()
+    raise RuntimeError(
+        "Production interpreter not configured. Set $PROD_PY, or write the path to "
+        f"{local} (gitignored). Tests must not fall back to sys.executable: the suite "
+        "interpreter still carries fastmcp 3.4.7 while the server under test must be the "
+        "zero-dependency v2 interpreter, so that fallback would substitute the wrong "
+        "interpreter and make the zero-deps/stateless gates vacuous."
+    )
+
+
+PROD_PY = _prod_py()
 SERVER_CMD = [PROD_PY] + SERVER_ARGS
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # parent of tests/ — resolved from __file__, never CWD
 GOLDEN_PATH = os.path.join(REPO, "golden", "ifixit.tools.json")
 TIMEOUT = 5.0  # per-read deadline; keeps a wedged legacy server far under the ~60 s budget
 

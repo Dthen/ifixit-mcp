@@ -258,8 +258,8 @@ MEDIA_BODY = {
 
 USER_BODY = {
     "userid": 1,
-    "username": "kimbo",
-    "unique_username": "kimbo",
+    "username": "example-user",
+    "unique_username": "example-user",
     "reputation": 100,
     "join_date": "2020-01-02T00:00:00Z",
     "badge_counts": {"gold": 1, "silver": 2, "bronze": 3},

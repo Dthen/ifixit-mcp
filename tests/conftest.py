@@ -252,7 +252,7 @@ DEFAULT_RESULTS: dict[str, object] = {
     "get_media": {
         "image": {"id": 1, "guid": "abc", "original": "https://cdn.example/o.jpg"}
     },
-    "get_user": {"userid": 1, "username": "kimbo", "reputation": 100},
+    "get_user": {"userid": 1, "username": "example-user", "reputation": 100},
     "list_user_guides": [],
 }
 

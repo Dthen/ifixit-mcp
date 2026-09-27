@@ -22,3 +22,7 @@ env/
 # Golden: only the tracked JSON specs survive (freeze tests hard-open them)
 golden/*
 !golden/*.json
+
+# Machine-local interpreter pointers (tests/tools resolve these; never tracked)
+.prod_py
+.prod_py.old
